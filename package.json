@@ -1,7 +1,7 @@
 {
   "name": "petchain-mobile",
   "version": "1.0.0",
-  "description": "PetChain — Secure pet health records, medication reminders, QR scanning, and emergency SOS, all powered by blockchain verification.",
+  "description": "PetChain \u2014 Secure pet health records, medication reminders, QR scanning, and emergency SOS, all powered by blockchain verification.",
   "author": "PetChain, Inc. <support@petchain.app> (https://petchain.app)",
   "homepage": "https://petchain.app",
   "repository": {
@@ -24,9 +24,9 @@
     "stellar"
   ],
   "scripts": {
-    "start": "APP_ENV=development expo start",
-    "start:staging": "APP_ENV=staging expo start",
-    "start:production": "APP_ENV=production expo start",
+    "start": "node init && APP_ENV=development expo start",
+    "start:staging": "node init && APP_ENV=staging expo start",
+    "start:production": "node init && APP_ENV=production expo start",
     "eas:build:dev": "eas build --platform all --profile development",
     "eas:build:preview": "eas build --platform all --profile preview",
     "eas:build:staging": "eas build --platform all --profile staging",
@@ -41,7 +41,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "e2e:test": "maestro test .maestro/flows/smoke-test.yaml",
-    "e2e:journeys": "detox test --config-path .detoxrc.js --testNamePattern '^Journey — '",
+    "e2e:journeys": "detox test --config-path .detoxrc.js --testNamePattern '^Journey \u2014 '",
     "deps:check": "tsx scripts/check-dependency-compat.ts",
     "sbom": "npx --yes @cyclonedx/cyclonedx-npm@latest --omit dev --output-format JSON --output-file supply-chain/sbom.cdx.json",
     "prepare": "husky",
@@ -53,13 +53,14 @@
     "openapi:generate": "tsx scripts/generate-openapi.ts",
     "openapi:check": "tsx scripts/generate-openapi.ts --check",
     "openapi:validate": "tsx scripts/validate-openapi-schema.ts",
+    "openapi:validate-client": "tsx scripts/validate-openapi-client.ts --strict",
     "migrate": "ts-node backend/src/db/migrate.ts",
     "seed": "ts-node backend/seeds/index.ts",
     "seed:dev": "ts-node backend/seeds/index.ts --owners 5 --vets 3 --pets 2 --records 3 --appointments 2 --medications 1",
     "seed:test": "ts-node backend/seeds/index.ts --cleanup --owners 2 --vets 1 --pets 1 --records 1 --appointments 1 --medications 1",
     "seed:large": "ts-node backend/seeds/index.ts --owners 20 --vets 10 --pets 3 --records 5 --appointments 3 --medications 2",
     "server": "tsx backend/server/index.ts",
-    "dev:docker": "docker-compose up",
+    "dev:docker": "node init && docker-compose up",
     "audit:high": "npm audit --audit-level=high",
     "storybook:ci": "npx sb-rn-get-stories"
   },
