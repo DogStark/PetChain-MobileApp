@@ -1,20 +1,8 @@
 /**
- * Replay protection for multisig co-sign requests (#953).
- *
- * A captured signing link, deep link, or push payload must not let the same
- * co-sign request be submitted twice. This module centralises the checks the
- * UI runs before it will submit a signature:
- *
- *  - the request must still be in a non-terminal (`pending`) state;
- *  - it must not have expired;
- *  - the current user must be a designated signer who has not already signed;
- *  - a request whose nonce we have already consumed on this device is rejected
- *    even if the server view has not caught up yet (offline / stale cache).
- *
- * `markCoSignConsumed` records the terminal transition atomically for a given
- * request+nonce so concurrent taps / re-entered screens converge.
+ * Replay protection for multisig co-sign requests (#1310).
  */
 import type { PendingTransactionResponse } from '../../backend/types/api';
+import { executeSql, queryAll } from '../services/localDB';
 
 export type CoSignRejectReason =
   | 'not-pending'
@@ -28,10 +16,20 @@ export interface CoSignEligibility {
   reason?: CoSignRejectReason;
 }
 
+const CO_SIGN_NONCE_TTL_MS = 24 * 60 * 60 * 1000;
+const CO_SIGN_REPLAY_TABLE = 'co_sign_replay_guard';
+const consumedNonces = new Map<string, number>();
+
+export class CoSignReplayDetectedError extends Error {
+  constructor() {
+    super('This co-sign request was already submitted from this device.');
+    this.name = 'CoSignReplayDetectedError';
+  }
+}
+
 /**
  * Stable identity of a co-sign request. Prefers an explicit server nonce in
- * `metadata.nonce`; falls back to the transaction id + creation time so a
- * re-created request with the same id can still be told apart.
+ * `metadata.nonce`; falls back to the transaction id + creation time.
  */
 export function coSignNonce(transaction: PendingTransactionResponse): string {
   const metaNonce = transaction.metadata?.nonce;
@@ -40,43 +38,84 @@ export function coSignNonce(transaction: PendingTransactionResponse): string {
   return `${transaction.id}:${transaction.createdAt}`;
 }
 
-const consumedNonces = new Set<string>();
-
-/** True once a signature for this request+nonce has been submitted on-device. */
-export function isCoSignConsumed(transaction: PendingTransactionResponse): boolean {
-  return consumedNonces.has(coSignNonce(transaction));
+function createReplayTable(): Promise<unknown> {
+  return executeSql(
+    `CREATE TABLE IF NOT EXISTS ${CO_SIGN_REPLAY_TABLE} (
+      nonce TEXT PRIMARY KEY NOT NULL,
+      request_id TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    )`,
+  );
 }
 
-/**
- * Atomically mark a co-sign request as consumed.
- * @returns `true` if this call was the one that consumed it, `false` if it was
- *          already consumed (i.e. the caller lost the race and must not submit).
- */
-export function markCoSignConsumed(transaction: PendingTransactionResponse): boolean {
+/** True when this nonce is still present in the in-memory cache. */
+export function isCoSignConsumed(transaction: PendingTransactionResponse): boolean {
   const nonce = coSignNonce(transaction);
-  if (consumedNonces.has(nonce)) return false;
-  consumedNonces.add(nonce);
+  const expiresAt = consumedNonces.get(nonce);
+  if (expiresAt === undefined) return false;
+  if (expiresAt <= Date.now()) {
+    consumedNonces.delete(nonce);
+    return false;
+  }
   return true;
 }
 
 /**
- * Release a claim made by `markCoSignConsumed` when the submission ultimately
- * failed, so the user can retry. Only call this after a failed submit — never
- * after a successful one.
+ * Check SQLite for a consumed request before enabling an approval action.
+ * The signing service still claims the nonce atomically before submitting.
  */
-export function releaseCoSignClaim(transaction: PendingTransactionResponse): void {
-  consumedNonces.delete(coSignNonce(transaction));
-}
-
-/** Test seam — clear the on-device consumed-nonce ledger. */
-export function __resetCoSignReplayGuard(): void {
-  consumedNonces.clear();
+export async function hasCoSignReplayBeenDetected(
+  requestId: string,
+  nonce: string = requestId,
+  now: number = Date.now(),
+): Promise<boolean> {
+  await createReplayTable();
+  await executeSql(`DELETE FROM ${CO_SIGN_REPLAY_TABLE} WHERE expires_at <= ?`, [now]);
+  const rows = await queryAll<{ nonce: string; expires_at: number }>(
+    `SELECT nonce, expires_at FROM ${CO_SIGN_REPLAY_TABLE}
+     WHERE expires_at > ? AND (request_id = ? OR nonce = ?) LIMIT 1`,
+    [now, requestId, nonce],
+  );
+  return rows.length > 0;
 }
 
 /**
- * Decide whether `currentUserPublicKey` may submit a signature for `transaction`
- * right now. Pure — does not mutate the consumed ledger.
+ * Atomically persist a nonce claim. SQLite's primary key makes concurrent
+ * submissions converge on one winner, including across app restarts.
  */
+export async function markCoSignConsumed(
+  transaction: PendingTransactionResponse,
+  now: number = Date.now(),
+): Promise<boolean> {
+  const nonce = coSignNonce(transaction);
+  await createReplayTable();
+  await executeSql(`DELETE FROM ${CO_SIGN_REPLAY_TABLE} WHERE expires_at <= ?`, [now]);
+  const result = await executeSql(
+    `INSERT OR IGNORE INTO ${CO_SIGN_REPLAY_TABLE} (nonce, request_id, expires_at)
+     VALUES (?, ?, ?)`,
+    [nonce, transaction.id, now + CO_SIGN_NONCE_TTL_MS],
+  );
+  if (result.changes === 0) return false;
+  consumedNonces.set(nonce, now + CO_SIGN_NONCE_TTL_MS);
+  return true;
+}
+
+/** Release a claim only when a submission is known not to have reached the server. */
+export async function releaseCoSignClaim(transaction: PendingTransactionResponse): Promise<void> {
+  const nonce = coSignNonce(transaction);
+  await createReplayTable();
+  await executeSql(`DELETE FROM ${CO_SIGN_REPLAY_TABLE} WHERE nonce = ?`, [nonce]);
+  consumedNonces.delete(nonce);
+}
+
+/** Test seam — clear the on-device consumed-nonce ledger. */
+export async function __resetCoSignReplayGuard(): Promise<void> {
+  consumedNonces.clear();
+  await createReplayTable();
+  await executeSql(`DELETE FROM ${CO_SIGN_REPLAY_TABLE}`);
+}
+
+/** Pure eligibility check; persistence is handled by `markCoSignConsumed`. */
 export function evaluateCoSignEligibility(
   transaction: PendingTransactionResponse,
   currentUserPublicKey: string | undefined,
@@ -85,7 +124,7 @@ export function evaluateCoSignEligibility(
   if (transaction.status !== 'pending') {
     return { canSign: false, reason: 'not-pending' };
   }
-  if (now.getTime() > new Date(transaction.expiresAt).getTime()) {
+  if (now.getTime() >= new Date(transaction.expiresAt).getTime()) {
     return { canSign: false, reason: 'expired' };
   }
   const signer = transaction.signers.find((s) => s.publicKey === currentUserPublicKey);
