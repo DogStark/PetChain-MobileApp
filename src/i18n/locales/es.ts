@@ -11,18 +11,12 @@ export default {
   documentUpload: {
     fileTooLarge: 'El archivo es demasiado grande. El tamaño máximo permitido es 20 MB.',
     fileTooSmall: 'El archivo es demasiado pequeño o está incompleto.',
-    unsupportedMimeType: 'Tipo de archivo no compatible. Tipos permitidos: PDF, JPEG, PNG, WebP, HEIC.',
-    lowStorage: 'El almacenamiento del dispositivo está críticamente bajo. Libera espacio antes de subir.',
+    unsupportedMimeType:
+      'Tipo de archivo no compatible. Tipos permitidos: PDF, JPEG, PNG, WebP, HEIC.',
+    lowStorage:
+      'El almacenamiento del dispositivo está críticamente bajo. Libera espacio antes de subir.',
     uploadCancelled: 'La carga fue cancelada.',
     uploadFailed: 'Error al cargar. Verifica tu conexión e inténtalo de nuevo.',
-  },
-    save: 'Guardar',
-    cancel: 'Cancelar',
-    error: 'Error',
-    success: 'Éxito',
-    logout: 'Cerrar sesión',
-    logoutConfirmTitle: 'Cerrar sesión',
-    logoutConfirmMessage: '¿Estás seguro de que quieres cerrar sesión?',
   },
   settings: {
     title: 'Configuración',
@@ -152,6 +146,10 @@ export default {
     error_SEQUENCE_INVALID: 'Número de secuencia inválido. La solicitud puede haber sido repetida.',
     error_PAYLOAD_ALTERED: 'El payload ha sido alterado. Esta solicitud no es confiable.',
     error_MISSING_FIELDS: 'Faltan campos requeridos en la solicitud.',
+    error_REPLAY_DETECTED:
+      'Repetición detectada. Esta solicitud ya se envió desde este dispositivo.',
+    error_REPLAY_GUARD_UNAVAILABLE:
+      'La protección contra repeticiones no está disponible. No se puede firmar esta solicitud ahora.',
     dismissInvalid: 'Descartar',
     approveError: 'Error al aprobar la transacción. Inténtalo de nuevo.',
     screenLabel: 'Pantalla de co-firma pendiente',

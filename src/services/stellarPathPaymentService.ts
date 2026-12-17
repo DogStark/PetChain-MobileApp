@@ -79,8 +79,8 @@ function unwrap<T>(payload: ApiResponse<T> | T): T {
 
 // ─── Slippage & expiry protection (Issue #951) ────────────────────────────────
 
-/** Default slippage tolerance applied when a caller does not specify one: 0.50%. */
-export const DEFAULT_SLIPPAGE_BPS = 50;
+/** Default slippage tolerance applied when a caller does not specify one: 1%. */
+export const DEFAULT_SLIPPAGE_BPS = 100;
 
 export class PathPaymentValidationError extends Error {
   constructor(
@@ -168,10 +168,7 @@ export function bindReviewedQuote(
 ): QuoteBinding {
   assertQuoteNotExpired(reviewedQuote);
   return {
-    minDestinationAmount: computeMinDestinationAmount(
-      reviewedQuote.destinationAmount,
-      slippageBps,
-    ),
+    minDestinationAmount: computeMinDestinationAmount(reviewedQuote.destinationAmount, slippageBps),
     deadline: reviewedQuote.expiresAt,
     path: reviewedQuote.path,
     pathCount: reviewedQuote.pathCount,
@@ -199,10 +196,7 @@ export function assertQuoteMatchesBinding(
     throw new PathPaymentValidationError('Source asset changed since review', 'ASSET_DRIFT');
   }
   if (assetKey(quote.destinationAsset) !== assetKey(binding.destinationAsset)) {
-    throw new PathPaymentValidationError(
-      'Destination asset changed since review',
-      'ASSET_DRIFT',
-    );
+    throw new PathPaymentValidationError('Destination asset changed since review', 'ASSET_DRIFT');
   }
 
   const freshPath = quote.path.map(assetKey).join('>');
