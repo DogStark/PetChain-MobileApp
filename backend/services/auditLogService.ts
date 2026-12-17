@@ -4,6 +4,9 @@
  */
 
 import { randomUUID } from 'crypto';
+import { createWriteStream, mkdirSync } from 'fs';
+import { join } from 'path';
+import { createGzip } from 'zlib';
 
 import type {
   AuditAction,
@@ -15,6 +18,99 @@ import type {
 import { query as dbQuery } from '../src/db';
 
 const logs: AuditLog[] = [];
+
+const DEFAULT_RETENTION_YEARS = 7;
+const ARCHIVE_DIR = process.env.AUDIT_ARCHIVE_DIR || join(process.cwd(), 'audit-archives');
+
+/**
+ * Retention window in years, configurable via AUDIT_RETENTION_YEARS (default 7).
+ */
+export function getRetentionYears(): number {
+  const raw = process.env.AUDIT_RETENTION_YEARS;
+  const parsed = raw ? Number(raw) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_RETENTION_YEARS;
+}
+
+/**
+ * Cutoff date: logs created before this are eligible for archival/purge.
+ */
+export function getRetentionCutoff(now: Date = new Date()): Date {
+  const cutoff = new Date(now.getTime());
+  cutoff.setUTCFullYear(cutoff.getUTCFullYear() - getRetentionYears());
+  return cutoff;
+}
+
+export interface ArchivalResult {
+  archivedCount: number;
+  archiveFile: string | null;
+  purgedCount: number;
+  cutoff: string;
+}
+
+/**
+ * Archive audit logs older than the retention window to a compressed (gzip) file,
+ * then purge them from the store. Idempotent: running again with no eligible logs
+ * is a no-op and does not create an empty archive.
+ */
+async function archiveAndPurge(now: Date = new Date()): Promise<ArchivalResult> {
+  const cutoff = getRetentionCutoff(now);
+  const cutoffIso = cutoff.toISOString();
+
+  const eligible = logs.filter((entry) => new Date(entry.createdAt) < cutoff);
+  if (eligible.length === 0) {
+    return { archivedCount: 0, archiveFile: null, purgedCount: 0, cutoff: cutoffIso };
+  }
+
+  mkdirSync(ARCHIVE_DIR, { recursive: true });
+  const stamp = now.toISOString().replace(/[:.]/g, '-');
+  const archiveFile = join(ARCHIVE_DIR, `audit-logs-${stamp}.jsonl.gz`);
+
+  await new Promise<void>((resolve, reject) => {
+    const gzip = createGzip();
+    const out = createWriteStream(archiveFile);
+    out.on('finish', () => resolve());
+    out.on('error', reject);
+    gzip.on('error', reject);
+    gzip.pipe(out);
+    for (const entry of eligible) {
+      gzip.write(`${JSON.stringify(entry)}\n`);
+    }
+    gzip.end();
+  });
+
+  const eligibleIds = new Set(eligible.map((entry) => entry.id));
+  for (let i = logs.length - 1; i >= 0; i -= 1) {
+    if (eligibleIds.has(logs[i].id)) {
+      logs.splice(i, 1);
+    }
+  }
+
+  return {
+    archivedCount: eligible.length,
+    archiveFile,
+    purgedCount: eligible.length,
+    cutoff: cutoffIso,
+  };
+}
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+let weeklyTimer: NodeJS.Timeout | null = null;
+
+/**
+ * Schedule the archival job to run weekly. Safe to call multiple times.
+ */
+function scheduleWeeklyArchival(): NodeJS.Timeout {
+  if (weeklyTimer) return weeklyTimer;
+  weeklyTimer = setInterval(() => {
+    void archiveAndPurge().catch(() => {
+      // Archival failures must not crash the process
+    });
+  }, WEEK_MS);
+  if (typeof weeklyTimer.unref === 'function') {
+    weeklyTimer.unref();
+  }
+  return weeklyTimer;
+}
 
 export interface LogParams {
   actorId: string;
@@ -266,4 +362,14 @@ async function getMetadataHistory(
   return { ...result, data };
 }
 
-export default { log, query, recordMetadataChange, getMetadataHistory, computeMetadataPatch };
+export default {
+  log,
+  query,
+  recordMetadataChange,
+  getMetadataHistory,
+  computeMetadataPatch,
+  archiveAndPurge,
+  scheduleWeeklyArchival,
+  getRetentionYears,
+  getRetentionCutoff,
+};
