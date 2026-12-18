@@ -48,6 +48,12 @@ export interface UploadMetadata {
 /** Bounded retry policy so retries stay visible and cannot loop forever. */
 export const MAX_CHUNK_ATTEMPTS = 3;
 
+/** Base delay for exponential backoff between chunk retries (ms). */
+export const CHUNK_RETRY_BASE_DELAY_MS = 500;
+
+/** Maximum delay between chunk retries (ms). */
+export const CHUNK_RETRY_MAX_DELAY_MS = 8000;
+
 export interface ChunkServer {
   /** Returns the offset the server has durably confirmed for this upload. */
   getConfirmedOffset(uploadId: string): Promise<number>;
@@ -131,6 +137,19 @@ function splitIntoChunks(data: string, chunkSize: number): string[] {
 }
 
 /**
+ * Computes the exponential backoff delay for a given retry attempt (1-based).
+ * Exposed so callers/tests can reason about retry timing deterministically.
+ */
+export function computeChunkRetryDelay(attempt: number): number {
+  const exponent = Math.max(0, attempt - 1);
+  return Math.min(CHUNK_RETRY_BASE_DELAY_MS * 2 ** exponent, CHUNK_RETRY_MAX_DELAY_MS);
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
  * Creates resumable upload metadata for an attachment. The metadata lives in
  * the upload store, not on the medical record.
  */
@@ -170,16 +189,20 @@ export function createUploadMetadata(params: {
 
 /**
  * Resumes an interrupted upload from the server-confirmed offset. Chunks that
- * fail are quarantined and retried up to MAX_CHUNK_ATTEMPTS. The record is only
- * reported as uploaded when the final object hash matches the local hash.
+ * fail are quarantined and retried up to MAX_CHUNK_ATTEMPTS with exponential
+ * backoff. The record is only reported as uploaded when the final object hash
+ * matches the local hash.
  */
 export async function resumeUpload(params: {
   metadata: UploadMetadata;
   data: string;
   server: ChunkServer;
   store: UploadMetadataStore;
+  /** Optional delay hook; defaults to setTimeout-based wait. */
+  delay?: (ms: number) => Promise<void>;
 }): Promise<UploadResult> {
   const { data, server, store } = params;
+  const delay = params.delay ?? wait;
   const metadata: UploadMetadata = { ...params.metadata, chunks: params.metadata.chunks.map((c) => ({ ...c })) };
 
   // Trust only the server-confirmed offset, never a locally assumed one.
@@ -231,6 +254,9 @@ export async function resumeUpload(params: {
           attempts,
         };
       }
+
+      // Back off before retrying the same chunk from the last confirmed offset.
+      await delay(computeChunkRetryDelay(attempts));
     }
   }
 
@@ -258,21 +284,3 @@ export async function resumeUpload(params: {
     attempts,
   };
 }
-
-/**
- * Removes only the given account's pending upload metadata. Used on logout or
- * account switch so other accounts' uploads are untouched.
- */
-export async function clearAccountUploads(
-  accountId: string,
-  store: UploadMetadataStore,
-): Promise<number> {
-  const pending = await store.listByAccount(accountId);
-  for (const item of pending) {
-    await store.remove(item.uploadId);
-  }
-  return pending.length;
-}
-
-/** Platform hint retained for callers that branch on runtime. */
-export const isMobilePlatform = Platform.OS === 'ios' || Platform.OS === 'android';

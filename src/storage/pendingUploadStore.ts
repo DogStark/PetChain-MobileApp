@@ -26,6 +26,8 @@ export interface PendingUploadChunk {
   attempts: number;
   /** True when the chunk failed and is awaiting retry. */
   quarantined: boolean;
+  /** Epoch ms before which this chunk must not be retried (backoff). */
+  nextRetryAt?: number;
 }
 
 export interface PendingUpload {
@@ -64,10 +66,47 @@ export interface PendingUpload {
 /** Maximum number of retries before an upload is marked failed. */
 export const MAX_UPLOAD_ATTEMPTS = 5;
 
+/** Base delay (ms) for exponential backoff between chunk retries. */
+export const CHUNK_RETRY_BASE_DELAY_MS = 1000;
+
+/** Upper bound (ms) for exponential backoff between chunk retries. */
+export const CHUNK_RETRY_MAX_DELAY_MS = 30000;
+
 const STORAGE_KEY = '@handsoff/pending_uploads/v1';
 
 interface PersistedShape {
   uploads: PendingUpload[];
+}
+
+/**
+ * Compute the backoff delay for a chunk that has failed `attempts` times.
+ * Exponential with a cap so retries never hammer the network.
+ */
+export function computeChunkBackoffMs(attempts: number): number {
+  const exponent = Math.max(0, attempts - 1);
+  const delay = CHUNK_RETRY_BASE_DELAY_MS * Math.pow(2, exponent);
+  return Math.min(delay, CHUNK_RETRY_MAX_DELAY_MS);
+}
+
+/**
+ * Split an object of `totalBytes` into chunk descriptors. Used to seed the
+ * pending upload so interrupted uploads can resume from the last confirmed
+ * chunk.
+ */
+export function buildChunks(totalBytes: number, chunkSize: number): PendingUploadChunk[] {
+  if (chunkSize <= 0 || totalBytes <= 0) {
+    return [];
+  }
+  const chunks: PendingUploadChunk[] = [];
+  let offset = 0;
+  let index = 0;
+  while (offset < totalBytes) {
+    const length = Math.min(chunkSize, totalBytes - offset);
+    chunks.push({ index, offset, length, attempts: 0, quarantined: false });
+    offset += length;
+    index += 1;
+  }
+  return chunks;
 }
 
 async function readAll(): Promise<PendingUpload[]> {
@@ -132,7 +171,7 @@ export async function confirmOffset(id: string, confirmedOffset: number): Promis
 
 /**
  * Quarantine a failed chunk so it is retried on the next resume attempt.
- * Retries are bounded by MAX_UPLOAD_ATTEMPTS.
+ * Retries are bounded by MAX_UPLOAD_ATTEMPTS and scheduled with backoff.
  */
 export async function quarantineChunk(
   id: string,
@@ -146,11 +185,13 @@ export async function quarantineChunk(
       return u;
     }
     const attempts = u.attempts + 1;
+    const chunkAttempts = chunk.attempts + 1;
     const quarantinedChunks = u.quarantinedChunks.filter((c) => c.index !== chunk.index);
     quarantinedChunks.push({
       ...chunk,
-      attempts: chunk.attempts + 1,
+      attempts: chunkAttempts,
       quarantined: true,
+      nextRetryAt: Date.now() + computeChunkBackoffMs(chunkAttempts),
     });
     updated = {
       ...u,
