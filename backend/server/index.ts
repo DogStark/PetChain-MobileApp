@@ -5,6 +5,7 @@ import { checkDatabaseConnection, runMigrations } from '../config/database';
 import { getRedisClient } from '../config/redis';
 import apiKeyService from '../services/apiKeyService';
 import { startDataRetentionJob } from '../services/dataRetentionService';
+import { startSubscriptionReconciliationJob } from '../services/subscriptionReconciliationService';
 import { startReceiptCheckJob, startScheduledProcessor } from '../services/pushService';
 import { ensureIndices } from '../services/searchService';
 import { startPaymentIdempotencyCleanupJob } from '../services/stellarPaymentService';
@@ -75,6 +76,9 @@ async function start(): Promise<void> {
 
     // Inactive-account retention policy (#1400); runs only when DATA_RETENTION_ENABLED=true.
     startDataRetentionJob()?.unref();
+
+    // Daily store-subscription reconciliation (#1437).
+    startSubscriptionReconciliationJob().unref();
 
     if (process.send) process.send('ready');
   });

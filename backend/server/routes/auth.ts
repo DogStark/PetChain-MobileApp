@@ -11,6 +11,7 @@ import {
 } from '../../middleware/rateLimiter';
 import { UserRole } from '../../models/UserRole';
 import referralService from '../../services/referralService';
+import { reconcileOnLogin } from '../../services/subscriptionReconciliationService';
 import { evaluateVetTwoFactor } from '../../services/twoFactorPolicyService';
 import {
   generateBackupCodes,
@@ -115,6 +116,9 @@ router.post('/login', loginIpRateLimiter, loginEmailRateLimiter, async (req, res
   }
 
   store.users.set(user.id, { ...user, lastLoginAt: new Date().toISOString() });
+
+  // Recognise Premium bought on another store/device (#1437).
+  await reconcileOnLogin(user.id);
 
   // Vets without 2FA are sent to 2FA setup on login (#1394).
   const twoFactor = evaluateVetTwoFactor(user.id);
