@@ -6,6 +6,7 @@
  *
  * Rejects requests where:
  *  - the timestamp is > 5 minutes old (replay protection)
+ *  - the nonce has already been used (replay protection)
  *  - the signature is missing or does not match
  */
 
@@ -15,8 +16,11 @@ import type { NextFunction, Response } from 'express';
 
 import type { AuthenticatedRequest } from './auth';
 import { sendError } from '../server/response';
+import { redis } from '../config/redis';
 
 const MAX_AGE_MS = 5 * 60 * 1000; // 5 minutes
+const NONCE_TTL_SECONDS = 5 * 60; // 5 minutes
+const NONCE_KEY_PREFIX = 'request-signing:nonce:';
 
 function buildPayload(body: string, timestamp: string, nonce: string): string {
   return `${body}|${timestamp}|${nonce}`;
@@ -24,6 +28,10 @@ function buildPayload(body: string, timestamp: string, nonce: string): string {
 
 function hmacSha256(key: string, payload: string): string {
   return createHmac('sha256', key).update(payload).digest('hex');
+}
+
+function nonceKey(nonce: string): string {
+  return `${NONCE_KEY_PREFIX}${nonce}`;
 }
 
 /**
@@ -87,9 +95,17 @@ export function validateRequestSignature(
       return;
     }
 
+    // Replay protection: reject nonces that have already been used
+    const keyName = nonceKey(nonce);
+    const stored = await redis.set(keyName, '1', 'EX', NONCE_TTL_SECONDS, 'NX');
+    if (stored === null) {
+      sendError(res, 409, 'NONCE_REPLAY', 'Request nonce has already been used.');
+      return;
+    }
+
     next();
   };
 }
 
 /** Exported for tests */
-export { hmacSha256, buildPayload };
+export { hmacSha256, buildPayload, nonceKey, NONCE_KEY_PREFIX, NONCE_TTL_SECONDS };

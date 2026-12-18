@@ -31,6 +31,10 @@ export function isRedisReady(): boolean {
 
 export const REDIS_KEY_PREFIX = 'petchain:';
 
+export const REQUEST_SIGNING_NONCE_PREFIX = `${REDIS_KEY_PREFIX}request-signing:nonce:`;
+
+export const REQUEST_SIGNING_NONCE_TTL = 300; // 5 minutes
+
 export const CACHE_TTL = {
   PET: 3600, // 1 hour
   VET: 21600, // 6 hours
