@@ -21,8 +21,14 @@ export const LOCK_TIMEOUTS = {
 
 export type LockTimeout = keyof typeof LOCK_TIMEOUTS;
 
+/** How long before auto-lock the session timeout warning modal is shown. */
+export const SESSION_TIMEOUT_WARNING_MS = 60_000;
+
 /** Screens that are whitelisted for screenshots (non-sensitive). */
 const WHITELISTED_SCREENS = new Set<string>(['OnboardingScreen', 'CommunityScreen']);
+
+/** Screens where the session timeout warning should be suppressed. */
+const EMERGENCY_SCREENS = new Set<string>(['SOSScreen', 'EmergencyScreen']);
 
 let _screenshotPrevented = false;
 
@@ -66,6 +72,27 @@ export async function loadLockTimeout(): Promise<LockTimeout> {
 /** Returns the timeout duration in ms for the given key. */
 export function getLockTimeoutMs(timeout: LockTimeout): number {
   return LOCK_TIMEOUTS[timeout];
+}
+
+/**
+ * Returns the delay in ms before the session timeout warning should appear,
+ * or null if no warning should be shown (e.g. 'never' timeout or timeout
+ * shorter than the warning window).
+ */
+export function getSessionWarningDelayMs(timeout: LockTimeout): number | null {
+  const timeoutMs = LOCK_TIMEOUTS[timeout];
+  if (timeoutMs <= 0) return null;
+  if (timeoutMs <= SESSION_TIMEOUT_WARNING_MS) return 0;
+  return timeoutMs - SESSION_TIMEOUT_WARNING_MS;
+}
+
+/**
+ * Whether the session timeout warning should be skipped for the given route.
+ * SOS and emergency screens must never be interrupted by the warning modal.
+ */
+export function shouldSkipSessionWarning(routeName?: string | null): boolean {
+  if (!routeName) return false;
+  return EMERGENCY_SCREENS.has(routeName);
 }
 
 /**
