@@ -438,6 +438,17 @@ export async function logout(): Promise<void> {
   } catch (err) {
     logError(err as Error, { service: 'authService', action: 'reset_apollo_store' });
   }
+
+  // Purge the notification history and the versioned AsyncStorage cache
+  // namespaces (all accounts) so the previous account's data cannot surface
+  // in the next session on this device.
+  try {
+    const { deleteAll } = await import('./notificationStore');
+    const { clearAllCacheNamespaces } = await import('./storage');
+    await Promise.allSettled([deleteAll('all'), clearAllCacheNamespaces()]);
+  } catch (err) {
+    logError(err as Error, { service: 'authService', action: 'clear_local_caches' });
+  }
 }
 
 export async function verifyEmail(_token: string): Promise<void> {
