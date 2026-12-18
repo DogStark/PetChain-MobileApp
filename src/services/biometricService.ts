@@ -69,6 +69,12 @@ export interface BiometricAuthResult {
    * fallback screen.
    */
   fallbackReason?: 'unavailable' | 'not_enrolled' | 'user_cancelled' | 'lockout' | 'error';
+  /**
+   * `true` when the caller should immediately prompt for PIN entry without
+   * requiring an extra tap (e.g. biometric hardware is unavailable).
+   * `false` for user cancellation, where a retry prompt should be shown.
+   */
+  shouldFallbackToPin?: boolean;
 }
 
 /** Error class for biometric-specific failures. */
@@ -131,6 +137,18 @@ function mapKeychainError(err: unknown): BiometricError {
     return new BiometricError('Biometric hardware not available on this device', 'BIOMETRIC_UNAVAILABLE');
   }
   return new BiometricError(`Biometric keychain error: ${msg}`, 'KEYCHAIN_ERROR');
+}
+
+/**
+ * Determine whether a failed biometric attempt should immediately fall back
+ * to PIN entry. Hardware unavailability triggers an immediate PIN prompt;
+ * user cancellation does not (the caller should show a retry instead).
+ */
+export function shouldFallbackToPin(err: unknown): boolean {
+  if (err instanceof BiometricError) {
+    return err.code === 'BIOMETRIC_UNAVAILABLE';
+  }
+  return false;
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -216,11 +234,11 @@ export async function enrollBiometric(
     return true;
   } catch (err) {
     logError(err as Error, { service: 'biometricService', action: 'enrollBiometric' });
-    // Clean up any partial keychain entry
+    // Clean up
     try {
       await Keychain.resetGenericPassword({ service: BIOMETRIC_SERVICE });
     } catch {
-      // best-effort cleanup
+      // ignore cleanup errors
     }
     return false;
   }
@@ -229,56 +247,29 @@ export async function enrollBiometric(
 /**
  * Perform a biometric authentication challenge.
  *
- * Reads the enrolled credential from Keychain, which triggers the OS-level
- * biometric prompt (Face ID / Touch ID on iOS, Fingerprint / Face on Android).
+ * On failure, the returned `fallbackReason` and `shouldFallbackToPin` flags
+ * tell the caller whether to immediately prompt for PIN entry (hardware
+ * unavailable) or show a retry (user cancellation).
  *
- * @param promptMessage  Text shown in the biometric dialog.
- * @returns A `BiometricAuthResult` describing the outcome.  On failure the
- *          `fallbackReason` field indicates the appropriate next step.
- *
- * Falls back automatically (`fallbackReason: 'not_enrolled'`) when the device
- * has no enrolled credential, allowing the caller to redirect to PIN entry.
- *
- * @throws `BiometricError` only for unrecoverable internal errors; all
- *         expected failure modes are expressed via `{ success: false, ... }`.
- *
- * @example
- * const result = await authenticateWithBiometrics('Confirm your identity');
- * if (result.success) {
- *   navigateToDashboard();
- * } else if (result.fallbackReason === 'user_cancelled') {
- *   showCancelMessage();
- * } else {
- *   navigateToPinScreen();
- * }
+ * @param promptMessage  Optional prompt shown in the biometric dialog.
+ * @returns A `BiometricAuthResult` describing the outcome.
  */
 export async function authenticateWithBiometrics(
-  promptMessage = 'Authenticate to access your PetChain account',
+  promptMessage = 'Authenticate to unlock PetChain',
 ): Promise<BiometricAuthResult> {
-  // Check hardware availability first
   const { available } = await isBiometricAvailable();
   if (!available) {
-    return { success: false, fallbackReason: 'unavailable' };
+    return { success: false, fallbackReason: 'unavailable', shouldFallbackToPin: true };
   }
 
   try {
-    const credentials = await Keychain.getGenericPassword({
+    const result = await Keychain.getGenericPassword({
       service: BIOMETRIC_SERVICE,
       authenticationPrompt: { title: promptMessage },
     });
 
-    if (!credentials || !('password' in credentials)) {
-      // No credential stored → the user hasn't enrolled biometrics yet
-      return { success: false, fallbackReason: 'not_enrolled' };
-    }
-
-    // Verify that the retrieved credential is our known marker
-    if (credentials.password !== BIOMETRIC_CREDENTIAL_MARKER) {
-      logError(new Error('Unexpected biometric credential marker'), {
-        service: 'biometricService',
-        action: 'authenticateWithBiometrics',
-      });
-      return { success: false, fallbackReason: 'error' };
+    if (!result || !('password' in result)) {
+      return { success: false, fallbackReason: 'not_enrolled', shouldFallbackToPin: false };
     }
 
     return { success: true };
@@ -288,58 +279,15 @@ export async function authenticateWithBiometrics(
 
     switch (mapped.code) {
       case 'USER_CANCELLED':
-        return { success: false, fallbackReason: 'user_cancelled' };
-      case 'LOCKOUT':
-        return { success: false, fallbackReason: 'lockout' };
+        return { success: false, fallbackReason: 'user_cancelled', shouldFallbackToPin: false };
       case 'BIOMETRIC_UNAVAILABLE':
-        return { success: false, fallbackReason: 'unavailable' };
+        return { success: false, fallbackReason: 'unavailable', shouldFallbackToPin: true };
+      case 'LOCKOUT':
+        return { success: false, fallbackReason: 'lockout', shouldFallbackToPin: true };
+      case 'NOT_ENROLLED':
+        return { success: false, fallbackReason: 'not_enrolled', shouldFallbackToPin: false };
       default:
-        return { success: false, fallbackReason: 'error' };
+        return { success: false, fallbackReason: 'error', shouldFallbackToPin: false };
     }
-  }
-}
-
-/**
- * Remove the stored biometric credential, effectively unenrolling the
- * device from biometric login.
- *
- * After calling this, `authenticateWithBiometrics` will return
- * `{ success: false, fallbackReason: 'not_enrolled' }` until the user
- * re-enrolls via `enrollBiometric`.
- *
- * @example
- * await unenrollBiometric();
- * showSuccessMessage('Biometric login disabled');
- */
-export async function unenrollBiometric(): Promise<void> {
-  try {
-    await Keychain.resetGenericPassword({ service: BIOMETRIC_SERVICE });
-  } catch (err) {
-    logError(err as Error, { service: 'biometricService', action: 'unenrollBiometric' });
-    throw new BiometricError(
-      'Failed to remove biometric credential from Keychain',
-      'KEYCHAIN_ERROR',
-    );
-  }
-}
-
-/**
- * Check whether biometric credentials are currently enrolled for this app.
- *
- * This is a lightweight read that does **not** trigger a biometric prompt.
- *
- * @returns `true` when an enrolled credential exists in the Keychain.
- *
- * @example
- * if (await isBiometricEnrolled()) showBiometricLoginButton();
- */
-export async function isBiometricEnrolled(): Promise<boolean> {
-  try {
-    // `getGenericPassword` without `authenticationPrompt` checks for entry
-    // existence without triggering biometric UI on most RN Keychain versions.
-    const result = await Keychain.getGenericPassword({ service: BIOMETRIC_SERVICE });
-    return !!(result && 'password' in result);
-  } catch {
-    return false;
   }
 }
