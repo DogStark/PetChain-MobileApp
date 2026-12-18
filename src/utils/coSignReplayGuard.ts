@@ -68,6 +68,24 @@ export function releaseCoSignClaim(transaction: PendingTransactionResponse): voi
   consumedNonces.delete(coSignNonce(transaction));
 }
 
+/**
+ * Claim a co-sign payload by its canonical `payloadHash` before it is handed to
+ * the signer. Used by the review screen, which only holds the payload (not the
+ * full server transaction). Same semantics as `markCoSignConsumed`.
+ * @returns `true` if this call claimed it, `false` if it was already claimed.
+ */
+export function claimCoSignPayload(payloadHash: string): boolean {
+  const key = `payload:${payloadHash}`;
+  if (consumedNonces.has(key)) return false;
+  consumedNonces.add(key);
+  return true;
+}
+
+/** Release a `claimCoSignPayload` claim after the approval failed. */
+export function releaseCoSignPayload(payloadHash: string): void {
+  consumedNonces.delete(`payload:${payloadHash}`);
+}
+
 /** Test seam — clear the on-device consumed-nonce ledger. */
 export function __resetCoSignReplayGuard(): void {
   consumedNonces.clear();

@@ -154,6 +154,7 @@ export default {
     error_MISSING_FIELDS: 'Faltan campos requeridos en la solicitud.',
     dismissInvalid: 'Descartar',
     approveError: 'Error al aprobar la transacción. Inténtalo de nuevo.',
+    alreadySubmitted: 'Esta transacción ya fue enviada desde este dispositivo.',
     screenLabel: 'Pantalla de co-firma pendiente',
     verificationFailed: 'Verificación fallida: %{error}',
   },
