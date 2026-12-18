@@ -10,6 +10,7 @@ import { createRedisSessionMiddleware } from '../middleware/redisSession';
 import { requestLogger } from '../middleware/requestLogger';
 import { sanitizeInputs } from '../middleware/sanitize';
 import { applySecurityHeaders } from '../middleware/securityHeaders';
+import { createV1Router, createV2Router } from '../src/routes';
 import logger from '../utils/logger';
 import analyticsRouter from './routes/analytics';
 import appRouter from './routes/app';
@@ -213,6 +214,10 @@ export function createApp(): Express {
   api.use('/reminders', remindersRouter);
   api.use('/webhooks', dataRateLimiter, webhooksRouter);
 
+  // Versioned routers (#1445). Mounted ahead of the unversioned `/api` router so
+  // /api/v1/* carries deprecation headers and telemetry; /api/v2/* is the successor.
+  app.use('/api/v1', createV1Router());
+  app.use('/api/v2', createV2Router());
   app.use('/api', api);
 
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
