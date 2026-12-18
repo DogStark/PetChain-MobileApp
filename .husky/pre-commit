@@ -1,1 +1,6 @@
 NODE_OPTIONS="--max-old-space-size=4096" npx lint-staged
+
+# Fast schema-only OpenAPI validation on staged spec files
+if git diff --cached --name-only | grep -qE '^backend/docs/openapi\.(ya?ml|json)$'; then
+  npm run docs:validate -- --schema-only
+fi
