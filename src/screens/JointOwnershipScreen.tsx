@@ -19,6 +19,7 @@ import multisigService, {
   type PendingTransactionResponse,
   type CoOwnerResponse,
 } from '../services/multisigService';
+import { directionalValue } from '../utils/rtl';
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 
@@ -382,7 +383,7 @@ const OverviewTab: React.FC<{
           <Text style={styles.criticalBtnTitle}>Transfer Ownership</Text>
           <Text style={styles.criticalBtnSub}>Requires all co-owner signatures</Text>
         </View>
-        <Text style={styles.chevron}>›</Text>
+        <Text style={styles.chevron}>{directionalValue('›', '‹')}</Text>
       </TouchableOpacity>
     </View>
   </View>

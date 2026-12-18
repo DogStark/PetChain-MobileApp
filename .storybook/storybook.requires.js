@@ -5,6 +5,7 @@ import '../src/components/LanguageSelector.stories.tsx';
 import '../src/components/LazyScreen.stories.tsx';
 import '../src/components/MedicalRecordAttachments.stories.tsx';
 import '../src/components/MetricBarChart.stories.tsx';
+import '../src/components/MultiStepFormHeader.stories.tsx';
 import '../src/components/OfflineIndicator.stories.tsx';
 import '../src/components/OptimizedImage.stories.tsx';
 import '../src/components/PermissionRationaleModal.stories.tsx';
