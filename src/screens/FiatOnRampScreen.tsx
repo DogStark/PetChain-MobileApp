@@ -3,9 +3,11 @@
  *
  * Flow:
  *  1. User picks currency (USD / EUR) and enters their Stellar wallet address
- *  2. App calls POST /api/anchor/deposit → receives interactiveUrl
- *  3. App opens the URL in a WebView; user completes KYC / bank transfer
- *  4. App polls GET /api/anchor/deposit/:id every 10 s until terminal status
+ *  2. App checks anchor KYC status; if incomplete, shows actionable instructions
+ *  3. App calls POST /api/anchor/deposit → receives interactiveUrl
+ *  4. App opens the URL in a WebView; user completes KYC / bank transfer
+ *  5. App polls GET /api/anchor/deposit/:id every 5 s while the webview is open
+ *     until a terminal status is reached
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -45,6 +47,7 @@ interface DepositRecord {
   amountOut?: string;
   status: DepositStatus;
   stellarTxId?: string;
+  errorMessage?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -56,12 +59,19 @@ interface InitiateDepositResponse {
   currency: string;
 }
 
+interface KycStatusResponse {
+  status: 'accepted' | 'pending' | 'needs_info' | 'rejected' | 'unknown';
+  message?: string;
+  instructions?: string;
+  kycUrl?: string;
+}
+
 // ─── Constants ───────────────────────────────────────────────────────────────
 
 const SUPPORTED_CURRENCIES = ['USD', 'EUR'] as const;
 type Currency = (typeof SUPPORTED_CURRENCIES)[number];
 
-const POLL_INTERVAL_MS = 10_000;
+const POLL_INTERVAL_MS = 5_000;
 
 /** Rough per-status estimate shown while a deposit is still in flight. */
 const ESTIMATED_COMPLETION_MS: Record<DepositStatus, number> = {
@@ -103,6 +113,9 @@ export default function FiatOnRampScreen() {
   const [interactiveUrl, setInteractiveUrl] = useState('');
   const [webviewVisible, setWebviewVisible] = useState(false);
   const [pollError, setPollError] = useState<string | null>(null);
+  const [kyc, setKyc] = useState<KycStatusResponse | null>(null);
+  const [kycLoading, setKycLoading] = useState(false);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const walletAddressRef = useRef(walletAddress);
@@ -136,6 +149,25 @@ export default function FiatOnRampScreen() {
     await stellarAccountService.getBalance(address);
   }, []);
 
+  // ── KYC status ──────────────────────────────────────────────────────────
+  const fetchKycStatus = useCallback(async (address: string) => {
+    if (!address.trim()) return;
+    setKycLoading(true);
+    try {
+      const res = await apiClient.get<KycStatusResponse>('/anchor/kyc', {
+        params: { walletAddress: address.trim() },
+      });
+      setKyc(res.data);
+    } catch (err: unknown) {
+      setKyc({
+        status: 'unknown',
+        message: err instanceof Error ? err.message : 'Could not retrieve KYC status',
+      });
+    } finally {
+      setKycLoading(false);
+    }
+  }, []);
+
   // ── Polling ─────────────────────────────────────────────────────────────
   const startPolling = useCallback(
     (depositId: string) => {
@@ -155,6 +187,7 @@ export default function FiatOnRampScreen() {
             pollRef.current = null;
             if (record.status === 'completed') {
               await refreshWalletBalance(walletAddressRef.current.trim());
+              setSuccessMessage('Deposit complete — your wallet balance has been updated.');
             }
             setStep('done');
           }
@@ -206,20 +239,22 @@ export default function FiatOnRampScreen() {
       await recordOnRamp(initialRecord);
       setStep('webview');
       setWebviewVisible(true);
+      // Poll every 5 s while the SEP-24 webview is open.
+      startPolling(depositId);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to start deposit';
       Alert.alert('Error', message);
     } finally {
       setLoading(false);
     }
-  }, [walletAddress, currency, recordOnRamp]);
+  }, [walletAddress, currency, recordOnRamp, startPolling]);
 
-  // ── WebView closed → start polling ──────────────────────────────────────
+  // ── WebView closed → keep polling until terminal ────────────────────────
   const handleWebviewClose = useCallback(() => {
     setWebviewVisible(false);
     if (deposit) {
       setStep('polling');
-      startPolling(deposit.id);
+      if (!pollRef.current) startPolling(deposit.id);
     }
   }, [deposit, startPolling]);
 
@@ -230,6 +265,7 @@ export default function FiatOnRampScreen() {
     setDeposit(null);
     setInteractiveUrl('');
     setPollError(null);
+    setSuccessMessage(null);
     setStep('form');
   }, []);
 
@@ -242,169 +278,118 @@ export default function FiatOnRampScreen() {
         Deposit fiat currency to your Stellar wallet via a trusted anchor.
       </Text>
 
-      {/* ── Form ── */}
-      {step === 'form' && (
-        <View>
-          <Text style={styles.label}>Stellar Wallet Address</Text>
-          <TextInput
-            style={styles.input}
-            value={walletAddress}
-            onChangeText={setWalletAddress}
-            placeholder="G…"
-            autoCapitalize="characters"
-            autoCorrect={false}
-            accessibilityLabel="Stellar wallet address"
-          />
-
-          <Text style={styles.label}>Currency</Text>
-          <View style={styles.currencyRow}>
-            {SUPPORTED_CURRENCIES.map((c) => (
-              <TouchableOpacity
-                key={c}
-                style={[styles.currencyBtn, currency === c && styles.currencyBtnActive]}
-                onPress={() => setCurrency(c)}
-                accessibilityRole="radio"
-                accessibilityState={{ checked: currency === c }}
-              >
-                <Text
-                  style={[styles.currencyBtnText, currency === c && styles.currencyBtnTextActive]}
-                >
-                  {c}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-
-          <TouchableOpacity
-            style={[styles.button, loading && styles.buttonDisabled]}
-            onPress={handleInitiate}
-            disabled={loading}
-            accessibilityRole="button"
-          >
-            {loading ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <Text style={styles.buttonText}>Start Deposit</Text>
-            )}
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {/* ── Polling ── */}
-      {(step === 'polling' || step === 'webview') && deposit && (
-        <View style={styles.statusCard}>
-          <ActivityIndicator size="large" color="#4A90A4" style={styles.spinner} />
-          <Text style={styles.statusText}>{STATUS_LABELS[deposit.status] ?? 'Processing…'}</Text>
-          {deposit.amountIn && (
-            <Text style={styles.detail}>
-              Amount sent: {deposit.amountIn} {deposit.currency}
-            </Text>
-          )}
-          {deposit.amountOut && (
-            <Text style={styles.detail}>
-              You will receive: {deposit.amountOut} {deposit.assetCode}
-            </Text>
-          )}
-          {step === 'polling' && !TERMINAL_STATUSES.includes(deposit.status) && (
-            <Text style={styles.eta}>
-              Estimated completion: {formatEta(ESTIMATED_COMPLETION_MS[deposit.status])}
-            </Text>
-          )}
-          {pollError && (
-            <View style={styles.errorBox}>
-              <Text style={styles.errorText}>Could not check deposit status: {pollError}</Text>
-              <TouchableOpacity
-                style={styles.retryBtn}
-                onPress={handleRetryPolling}
-                accessibilityRole="button"
-              >
-                <Text style={styles.retryBtnText}>Retry</Text>
-              </TouchableOpacity>
-            </View>
-          )}
-          <TouchableOpacity style={styles.linkBtn} onPress={() => setWebviewVisible(true)}>
-            <Text style={styles.linkBtnText}>Re-open anchor page</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {/* ── Done ── */}
-      {step === 'done' && deposit && (
-        <View style={styles.statusCard}>
-          <Text
-            style={[
-              styles.doneTitle,
-              deposit.status === 'completed' ? styles.success : styles.errorText,
-            ]}
-          >
-            {STATUS_LABELS[deposit.status]}
+      {/* ── KYC status ─────────────────────────────────────────────────── */}
+      {kycLoading && <ActivityIndicator style={styles.kycSpinner} />}
+      {kyc && !kycLoading && kyc.status !== 'accepted' && (
+        <View style={styles.kycBanner}>
+          <Text style={styles.kycTitle}>Identity verification required</Text>
+          <Text style={styles.kycText}>
+            {kyc.instructions ||
+              kyc.message ||
+              'Complete KYC with the anchor before depositing fiat.'}
           </Text>
-          {deposit.amountOut && deposit.status === 'completed' && (
-            <Text style={styles.detail}>
-              {deposit.amountOut} {deposit.assetCode} sent to your wallet.
-            </Text>
-          )}
-          {deposit.stellarTxId && (
-            <Text style={styles.txId} numberOfLines={1} ellipsizeMode="middle">
-              Tx: {deposit.stellarTxId}
-            </Text>
-          )}
-          {(deposit.status === 'error' || deposit.status === 'refunded') && (
-            <View style={styles.errorBox}>
-              <Text style={styles.errorText}>
-                {deposit.status === 'error'
-                  ? 'The anchor could not complete this deposit. No funds were credited to your wallet.'
-                  : 'The anchor refunded this deposit. Check your bank statement for the returned funds.'}
-              </Text>
-              <TouchableOpacity
-                style={styles.retryBtn}
-                onPress={handleRetryPolling}
-                accessibilityRole="button"
-              >
-                <Text style={styles.retryBtnText}>Check status again</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.retryBtn}
-                onPress={handleReset}
-                accessibilityRole="button"
-              >
-                <Text style={styles.retryBtnText}>Try a new deposit</Text>
-              </TouchableOpacity>
-            </View>
-          )}
-          <TouchableOpacity style={styles.button} onPress={handleReset}>
-            <Text style={styles.buttonText}>New Deposit</Text>
-          </TouchableOpacity>
+          {kyc.kycUrl ? (
+            <TouchableOpacity
+              style={styles.kycButton}
+              onPress={() => {
+                setInteractiveUrl(kyc.kycUrl as string);
+                setWebviewVisible(true);
+              }}
+            >
+              <Text style={styles.kycButtonText}>Start verification</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
       )}
 
-      {/* ── Anchor WebView Modal ── */}
-      <Modal
-        visible={webviewVisible}
-        animationType="slide"
-        onRequestClose={handleWebviewClose}
-        accessibilityViewIsModal
+      {/* ── Success toast ──────────────────────────────────────────────── */}
+      {successMessage ? (
+        <View style={styles.successBanner}>
+          <Text style={styles.successText}>{successMessage}</Text>
+        </View>
+      ) : null}
+
+      {/* ── Form ───────────────────────────────────────────────────────── */}
+      <TextInput
+        style={styles.input}
+        placeholder="Stellar wallet address (G…)"
+        value={walletAddress}
+        onChangeText={setWalletAddress}
+        onBlur={() => fetchKycStatus(walletAddress)}
+        autoCapitalize="none"
+        autoCorrect={false}
+      />
+
+      <View style={styles.currencyRow}>
+        {SUPPORTED_CURRENCIES.map((c) => (
+          <TouchableOpacity
+            key={c}
+            style={[styles.currencyChip, currency === c && styles.currencyChipActive]}
+            onPress={() => setCurrency(c)}
+          >
+            <Text style={currency === c ? styles.currencyTextActive : styles.currencyText}>
+              {c}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      <TouchableOpacity
+        style={styles.primaryButton}
+        onPress={handleInitiate}
+        disabled={loading}
       >
+        {loading ? (
+          <ActivityIndicator color="#fff" />
+        ) : (
+          <Text style={styles.primaryButtonText}>Continue to anchor</Text>
+        )}
+      </TouchableOpacity>
+
+      {/* ── Polling / status ───────────────────────────────────────────── */}
+      {step === 'polling' && deposit ? (
+        <View style={styles.statusBox}>
+          <Text style={styles.statusText}>{STATUS_LABELS[deposit.status]}</Text>
+          <Text style={styles.etaText}>
+            Estimated: {formatEta(ESTIMATED_COMPLETION_MS[deposit.status])}
+          </Text>
+          {pollError ? (
+            <View style={styles.errorBox}>
+              <Text style={styles.errorText}>{pollError}</Text>
+              <TouchableOpacity style={styles.retryButton} onPress={handleRetryPolling}>
+                <Text style={styles.retryButtonText}>Retry</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* ── Failure ────────────────────────────────────────────────────── */}
+      {step === 'done' && deposit?.status === 'error' ? (
+        <View style={styles.errorBox}>
+          <Text style={styles.errorText}>
+            {deposit.errorMessage || 'The anchor reported a failure.'}
+          </Text>
+          <TouchableOpacity style={styles.retryButton} onPress={handleReset}>
+            <Text style={styles.retryButtonText}>Try again</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
+      {step === 'done' && deposit?.status === 'completed' ? (
+        <TouchableOpacity style={styles.primaryButton} onPress={handleReset}>
+          <Text style={styles.primaryButtonText}>Done</Text>
+        </TouchableOpacity>
+      ) : null}
+
+      {/* ── SEP-24 interactive webview ─────────────────────────────────── */}
+      <Modal visible={webviewVisible} animationType="slide">
         <View style={styles.webviewContainer}>
-          <View style={styles.webviewHeader}>
-            <Text style={styles.webviewTitle}>Complete Deposit</Text>
-            <TouchableOpacity
-              onPress={handleWebviewClose}
-              accessibilityRole="button"
-              accessibilityLabel="Close anchor page"
-            >
-              <Text style={styles.closeBtn}>Done</Text>
-            </TouchableOpacity>
-          </View>
+          <TouchableOpacity style={styles.webviewClose} onPress={handleWebviewClose}>
+            <Text style={styles.webviewCloseText}>Close</Text>
+          </TouchableOpacity>
           {interactiveUrl ? (
-            <WebView
-              source={{ uri: interactiveUrl }}
-              style={styles.webview}
-              startInLoadingState
-              renderLoading={() => (
-                <ActivityIndicator style={StyleSheet.absoluteFill} size="large" color="#4A90A4" />
-              )}
-            />
+            <WebView source={{ uri: interactiveUrl }} style={styles.webview} />
           ) : null}
         </View>
       </Modal>
@@ -416,79 +401,62 @@ export default function FiatOnRampScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#fff' },
-  content: { padding: 24 },
-  title: { fontSize: 24, fontWeight: '700', marginBottom: 4 },
-  subtitle: { fontSize: 15, color: '#666', marginBottom: 28 },
-  label: { fontSize: 13, fontWeight: '600', color: '#444', marginBottom: 6, marginTop: 16 },
+  content: { padding: 20 },
+  title: { fontSize: 24, fontWeight: '700', marginBottom: 8 },
+  subtitle: { fontSize: 14, color: '#666', marginBottom: 20 },
   input: {
     borderWidth: 1,
-    borderColor: '#D0D5DD',
+    borderColor: '#ddd',
     borderRadius: 8,
     padding: 12,
-    fontSize: 14,
-    fontFamily: 'monospace',
-    color: '#111',
+    marginBottom: 16,
   },
-  currencyRow: { flexDirection: 'row', gap: 12 },
-  currencyBtn: {
-    flex: 1,
+  currencyRow: { flexDirection: 'row', marginBottom: 20 },
+  currencyChip: {
     borderWidth: 1,
-    borderColor: '#D0D5DD',
-    borderRadius: 8,
-    paddingVertical: 12,
-    alignItems: 'center',
-  },
-  currencyBtnActive: { borderColor: '#4A90A4', backgroundColor: '#EBF5F8' },
-  currencyBtnText: { fontSize: 15, fontWeight: '600', color: '#667' },
-  currencyBtnTextActive: { color: '#4A90A4' },
-  button: {
-    backgroundColor: '#4A90A4',
-    borderRadius: 8,
-    paddingVertical: 14,
-    alignItems: 'center',
-    marginTop: 28,
-  },
-  buttonDisabled: { opacity: 0.6 },
-  buttonText: { color: '#fff', fontWeight: '700', fontSize: 16 },
-  statusCard: {
-    backgroundColor: '#F4F8F9',
-    borderRadius: 12,
-    padding: 24,
-    alignItems: 'center',
-    marginTop: 16,
-  },
-  spinner: { marginBottom: 16 },
-  statusText: { fontSize: 16, fontWeight: '600', color: '#333', textAlign: 'center' },
-  detail: { fontSize: 14, color: '#555', marginTop: 8, textAlign: 'center' },
-  txId: { fontSize: 11, color: '#888', marginTop: 8, fontFamily: 'monospace', maxWidth: '100%' },
-  linkBtn: { marginTop: 20 },
-  linkBtnText: { color: '#4A90A4', fontWeight: '600', fontSize: 14 },
-  eta: { fontSize: 13, color: '#667', marginTop: 8, textAlign: 'center' },
-  errorBox: { marginTop: 16, alignItems: 'center' },
-  retryBtn: {
-    marginTop: 12,
-    borderWidth: 1,
-    borderColor: '#B42318',
-    borderRadius: 8,
-    paddingVertical: 10,
-    paddingHorizontal: 20,
-  },
-  retryBtnText: { color: '#B42318', fontWeight: '700', fontSize: 14 },
-  doneTitle: { fontSize: 20, fontWeight: '700', textAlign: 'center' },
-  success: { color: '#2E7D32' },
-  errorText: { color: '#B42318' },
-  webviewContainer: { flex: 1, backgroundColor: '#fff' },
-  webviewHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+    borderColor: '#ddd',
+    borderRadius: 20,
+    paddingVertical: 8,
     paddingHorizontal: 16,
-    paddingTop: 52,
-    paddingBottom: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#E5E7EB',
+    marginRight: 10,
   },
-  webviewTitle: { fontSize: 17, fontWeight: '600' },
-  closeBtn: { fontSize: 16, color: '#4A90A4', fontWeight: '600' },
+  currencyChipActive: { backgroundColor: '#1a1a1a', borderColor: '#1a1a1a' },
+  currencyText: { color: '#333' },
+  currencyTextActive: { color: '#fff' },
+  primaryButton: {
+    backgroundColor: '#1a1a1a',
+    borderRadius: 8,
+    padding: 14,
+    alignItems: 'center',
+  },
+  primaryButtonText: { color: '#fff', fontWeight: '600' },
+  statusBox: { marginTop: 20 },
+  statusText: { fontSize: 16, fontWeight: '600' },
+  etaText: { fontSize: 13, color: '#666', marginTop: 4 },
+  errorBox: { marginTop: 12, padding: 12, backgroundColor: '#fdecea', borderRadius: 8 },
+  errorText: { color: '#b00020' },
+  retryButton: { marginTop: 8, alignSelf: 'flex-start' },
+  retryButtonText: { color: '#1a1a1a', fontWeight: '600' },
+  kycSpinner: { marginBottom: 12 },
+  kycBanner: {
+    padding: 12,
+    backgroundColor: '#fff8e1',
+    borderRadius: 8,
+    marginBottom: 16,
+  },
+  kycTitle: { fontWeight: '700', marginBottom: 4 },
+  kycText: { color: '#555' },
+  kycButton: { marginTop: 8, alignSelf: 'flex-start' },
+  kycButtonText: { color: '#1a1a1a', fontWeight: '600' },
+  successBanner: {
+    padding: 12,
+    backgroundColor: '#e8f5e9',
+    borderRadius: 8,
+    marginBottom: 16,
+  },
+  successText: { color: '#1b5e20' },
+  webviewContainer: { flex: 1 },
+  webviewClose: { padding: 16, alignItems: 'flex-end' },
+  webviewCloseText: { color: '#1a1a1a', fontWeight: '600' },
   webview: { flex: 1 },
 });
