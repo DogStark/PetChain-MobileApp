@@ -70,6 +70,28 @@ export interface InitiateDepositResult {
   currency: string;
 }
 
+// ─── Batch medical record verification ───────────────────────────────────────
+
+export const MAX_BATCH_VERIFY_RECORDS = 100;
+
+export type BatchVerifyRecordStatus = 'verified' | 'failed';
+
+export interface BatchVerifyProgressEvent {
+  id: string;
+  status: BatchVerifyRecordStatus;
+  timestamp: string;
+  error?: string;
+}
+
+export interface BatchVerifyResult {
+  total: number;
+  verified: number;
+  failed: number;
+  results: BatchVerifyProgressEvent[];
+}
+
+export type RecordVerifier = (recordId: string) => Promise<boolean> | boolean;
+
 // ─── SEP-1 / TOML helpers ────────────────────────────────────────────────────
 
 interface StellarToml {
@@ -160,6 +182,61 @@ export class StellarAnchorService extends EventEmitter {
     this.homeDomain = homeDomain;
     this.assetCode = assetCode;
     this.assetIssuer = assetIssuer;
+  }
+
+  /**
+   * Verify a batch of medical records, emitting a `batch-verify:progress`
+   * event for each record as it completes. Partial failures are reported
+   * via the event and do not abort the batch.
+   *
+   * @param recordIds  Record IDs to verify (capped at MAX_BATCH_VERIFY_RECORDS)
+   * @param verifier   Per-record verification function
+   */
+  async batchVerifyRecords(
+    recordIds: string[],
+    verifier: RecordVerifier,
+  ): Promise<BatchVerifyResult> {
+    if (recordIds.length > MAX_BATCH_VERIFY_RECORDS) {
+      throw new Error(
+        `Batch verification is capped at ${MAX_BATCH_VERIFY_RECORDS} records per request`,
+      );
+    }
+
+    const results: BatchVerifyProgressEvent[] = [];
+    let verified = 0;
+    let failed = 0;
+
+    for (const id of recordIds) {
+      let event: BatchVerifyProgressEvent;
+      try {
+        const ok = await verifier(id);
+        if (ok) {
+          verified += 1;
+          event = { id, status: 'verified', timestamp: new Date().toISOString() };
+        } else {
+          failed += 1;
+          event = {
+            id,
+            status: 'failed',
+            timestamp: new Date().toISOString(),
+            error: 'Verification returned false',
+          };
+        }
+      } catch (err) {
+        failed += 1;
+        event = {
+          id,
+          status: 'failed',
+          timestamp: new Date().toISOString(),
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+
+      results.push(event);
+      this.emit('batch-verify:progress', event);
+    }
+
+    return { total: recordIds.length, verified, failed, results };
   }
 
   /**
@@ -264,167 +341,5 @@ export class StellarAnchorService extends EventEmitter {
       record.reason = transaction.reason ?? transaction.message ?? record.reason;
       record.stellarTxId = transaction.stellar_transaction_id;
       if (transaction.message) record.message = transaction.message;
-      record.updatedAt = new Date();
-      transactions.set(transactionId, record);
-
-      if (record.status === 'completed') {
-        this.emit('balance:refresh', {
-          transactionId,
-          flowKind: record.flowKind ?? 'deposit',
-          walletAddress: record.walletAddress,
-          currency: record.currency,
-        });
-      }
-
-      if (record.status === 'pending_external' && ageBeforePollMs >= PENDING_EXTERNAL_TIMEOUT_MS) {
-        record.status = 'error';
-        record.reason = record.reason ?? 'pending_external timeout';
-        record.updatedAt = new Date();
-        transactions.set(transactionId, record);
-        this.emit('anchor:timeout', {
-          transactionId,
-          flowKind: record.flowKind ?? 'deposit',
-          walletAddress: record.walletAddress,
-          currency: record.currency,
-        });
-      }
-    } catch {
-      // Network error — return last known state
-    }
-
-    return record;
-  }
-
-  /** List all deposits for a user. */
-  getDepositsForUser(userId: string): DepositRecord[] {
-    return Array.from(transactions.values()).filter((d) => d.userId === userId);
-  }
-
-  getTransactionsForUser(userId: string): DepositRecord[] {
-    return this.getDepositsForUser(userId);
-  }
-
-  private async initiateInteractiveTransaction(input: {
-    flowKind: AnchorFlowKind;
-    userId: string;
-    walletAddress: string;
-    currency: string;
-    amount?: string;
-    userSecret?: string;
-  }): Promise<DepositRecord> {
-    const toml = await fetchStellarToml(this.homeDomain);
-
-    const transferServer = toml.TRANSFER_SERVER_SEP0024;
-    if (!transferServer) {
-      throw new Error(`Anchor ${this.homeDomain} does not support SEP-24`);
-    }
-
-    const keypair = input.userSecret
-      ? StellarSdk.Keypair.fromSecret(input.userSecret)
-      : StellarSdk.Keypair.random();
-
-    let jwtToken: string | undefined;
-    if (toml.WEB_AUTH_ENDPOINT) {
-      jwtToken = await getSep10Token(toml.WEB_AUTH_ENDPOINT, input.walletAddress);
-    }
-
-    const endpoint =
-      input.flowKind === 'withdrawal'
-        ? `${transferServer}/transactions/withdraw/interactive`
-        : `${transferServer}/transactions/deposit/interactive`;
-
-    const body = new URLSearchParams({
-      asset_code: this.assetCode,
-      asset_issuer: this.assetIssuer,
-      account: input.walletAddress,
-      lang: 'en',
-    });
-
-    if (input.amount) {
-      body.set('amount', input.amount);
-    }
-
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/x-www-form-urlencoded',
-    };
-    if (jwtToken) headers['Authorization'] = `Bearer ${jwtToken}`;
-
-    const anchorRes = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: body.toString(),
-    });
-
-    if (!anchorRes.ok) {
-      const err = await anchorRes.text();
-      throw new Error(`SEP-24 ${input.flowKind} initiation failed: ${err}`);
-    }
-
-    const { id: anchorId, url: interactiveUrl } = (await anchorRes.json()) as {
-      id: string;
-      url: string;
-      type: string;
-    };
-
-    const transactionId = generateId();
-    const record: DepositRecord = {
-      id: transactionId,
-      userId: input.userId,
-      walletAddress: input.walletAddress,
-      assetCode: this.assetCode,
-      currency: input.currency,
-      amount: input.amount,
-      interactiveUrl,
-      status: input.flowKind === 'withdrawal' ? 'pending_anchor' : 'pending_user_transfer_start',
-      flowKind: input.flowKind,
-      anchorTransactionId: anchorId,
-      webAuthEndpoint: toml.WEB_AUTH_ENDPOINT,
-      authKeypair: keypair,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    };
-
-    record.message = anchorId;
-    transactions.set(transactionId, record);
-
-    return record;
-  }
-
-  private async fetchAnchorTransaction(
-    transferServer: string,
-    anchorTxId: string,
-    authContext?: Sep10AuthContext,
-  ): Promise<TransactionPayload | null> {
-    const url = `${transferServer}/transaction?id=${anchorTxId}`;
-    const res = await fetch(url);
-
-    if (res.ok) {
-      const { transaction } = (await res.json()) as { transaction: TransactionPayload };
-      return transaction;
-    }
-
-    if (authContext && res.status === 401) {
-      this.emit('anchor:reauthenticate', {
-        anchorTxId,
-        webAuthEndpoint: authContext.webAuthEndpoint,
-      });
-
-      const jwtToken = await getSep10Token(authContext.webAuthEndpoint, authContext.accountId);
-      const retryRes = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${jwtToken}`,
-        },
-      });
-
-      if (!retryRes.ok) return null;
-
-      const { transaction } = (await retryRes.json()) as { transaction: TransactionPayload };
-      return transaction;
-    }
-
-    return null;
-  }
-}
-
-export const stellarAnchorService = new StellarAnchorService();
-export default stellarAnchorService;
+      record.updatedAt = new Date()
+/* … truncated 4779 chars — edit only what you need near the top … */
