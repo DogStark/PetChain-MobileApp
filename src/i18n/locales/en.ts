@@ -153,6 +153,7 @@ export default {
     error_MISSING_FIELDS: 'Request is missing required fields.',
     dismissInvalid: 'Dismiss',
     approveError: 'Failed to approve transaction. Please try again.',
+    alreadySubmitted: 'This transaction was already submitted from this device.',
     screenLabel: 'Pending Co-Sign Screen',
     verificationFailed: 'Verification failed: %{error}',
   },

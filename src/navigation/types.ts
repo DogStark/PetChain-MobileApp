@@ -25,7 +25,7 @@ export type RootStackParamList = {
   PendingCoSign: {
     payload: CoSignPayload;
     expectedSequence: number;
-    onApprove: (payload: CoSignPayload) => void;
+    onApprove: (payload: CoSignPayload) => void | Promise<void>;
     onReject: (txId: string) => void;
   };
 };

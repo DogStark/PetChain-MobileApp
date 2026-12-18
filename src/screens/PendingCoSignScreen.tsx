@@ -20,6 +20,7 @@ import {
 
 import { useI18n } from '../i18n';
 import type { RootStackScreenProps } from '../navigation/types';
+import { claimCoSignPayload, releaseCoSignPayload } from '../utils/coSignReplayGuard';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -150,12 +151,20 @@ const PendingCoSignScreen: React.FC<Props> = ({ route, navigation }) => {
       );
       return;
     }
+    // Replay guard: claim before any await so a double-tap or a re-opened
+    // notification cannot hand the same payload to the signer twice.
+    if (!claimCoSignPayload(payload.payloadHash)) {
+      Alert.alert(t('common.error'), t('pendingCoSign.alreadySubmitted'));
+      return;
+    }
     setApproving(true);
     try {
       // Approval is handled by the caller via navigation param callback
-      route.params.onApprove(payload);
+      await route.params.onApprove(payload);
       navigation.goBack();
     } catch {
+      // Submission failed: release the claim so the user can retry.
+      releaseCoSignPayload(payload.payloadHash);
       Alert.alert(t('common.error'), t('pendingCoSign.approveError'));
     } finally {
       setApproving(false);
