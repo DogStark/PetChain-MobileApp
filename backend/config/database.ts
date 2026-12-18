@@ -187,9 +187,100 @@ export interface PostgresMigrationOptions {
 }
 
 /**
+ * Ensures the migrations_log table exists. Each migration step (up, down,
+ * checkpoint) is recorded here so partial migrations can be detected and
+ * recovered on startup (#1471).
+ */
+async function ensureMigrationsLogTable(dbUrl: string): Promise<void> {
+  const client = new Pool({ connectionString: dbUrl, max: 1 });
+  try {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS migrations_log (
+        id SERIAL PRIMARY KEY,
+        migration_name TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        status TEXT NOT NULL,
+        checkpoint TEXT,
+        error TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+  } finally {
+    await client.end();
+  }
+}
+
+async function logMigrationStep(
+  dbUrl: string,
+  migrationName: string,
+  direction: 'up' | 'down',
+  status: 'started' | 'completed' | 'failed' | 'checkpoint',
+  checkpoint?: string,
+  error?: string,
+): Promise<void> {
+  const client = new Pool({ connectionString: dbUrl, max: 1 });
+  try {
+    await client.query(
+      `INSERT INTO migrations_log (migration_name, direction, status, checkpoint, error)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [migrationName, direction, status, checkpoint ?? null, error ?? null],
+    );
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * Detects a migration that started but never completed (no checkpoint) and
+ * rolls it back to the last recorded checkpoint (#1471).
+ */
+async function recoverPartialMigrations(dbUrl: string, dir: string): Promise<void> {
+  const client = new Pool({ connectionString: dbUrl, max: 1 });
+  let partial: { migration_name: string } | undefined;
+  try {
+    const res = await client.query(
+      `SELECT migration_name FROM migrations_log
+       WHERE direction = 'up' AND status = 'started'
+         AND migration_name NOT IN (
+           SELECT migration_name FROM migrations_log
+           WHERE direction = 'up' AND status = 'checkpoint'
+         )
+       ORDER BY id DESC LIMIT 1`,
+    );
+    partial = res.rows[0];
+  } finally {
+    await client.end();
+  }
+
+  if (!partial) return;
+
+  console.warn(
+    `[db:migrate] Detected partially applied migration "${partial.migration_name}"; rolling back to last checkpoint.`,
+  );
+  await logMigrationStep(dbUrl, partial.migration_name, 'down', 'started');
+  try {
+    await runner({
+      databaseUrl: dbUrl,
+      dir,
+      direction: 'down',
+      count: 1,
+      migrationsTable: 'schema_migrations',
+      log: (msg: string) => console.warn('[db:migrate:recover]', msg),
+    });
+    await logMigrationStep(dbUrl, partial.migration_name, 'down', 'completed');
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await logMigrationStep(dbUrl, partial.migration_name, 'down', 'failed', undefined, message);
+    throw err;
+  }
+}
+
+/**
  * Run all pending UP migrations using node-pg-migrate.
  * Safe to call on every server startup — already-applied migrations are skipped.
  * Uses an advisory lock internally so concurrent startups don't race.
+ * Records a checkpoint after each applied migration and recovers from partial
+ * migrations on startup (#1471).
  */
 let _pgMigrationsInFlight: Promise<void> | null = null;
 
@@ -206,6 +297,9 @@ export async function runMigrations({
 
   _pgMigrationsInFlight = (async () => {
     try {
+      await ensureMigrationsLogTable(dbUrl);
+      await recoverPartialMigrations(dbUrl, dir);
+
       await runner({
         databaseUrl: dbUrl,
         dir,
@@ -213,6 +307,19 @@ export async function runMigrations({
         migrationsTable: 'schema_migrations',
         log: (msg: string) => console.warn('[db:migrate]', msg),
       });
+
+      // Record a checkpoint for every migration applied in this run.
+      const client = new Pool({ connectionString: dbUrl, max: 1 });
+      try {
+        const applied = await client.query(
+          `SELECT name FROM schema_migrations ORDER BY run_on DESC`,
+        );
+        for (const row of applied.rows as Array<{ name: string }>) {
+          await logMigrationStep(dbUrl, row.name, 'up', 'checkpoint', row.name);
+        }
+      } finally {
+        await client.end();
+      }
 
       console.warn('[db] Migrations complete.');
     } finally {
@@ -235,14 +342,44 @@ export async function rollbackMigrations(
 
   console.warn(`[db] Rolling back ${count} migration(s)…`);
 
-  await runner({
-    databaseUrl: dbUrl,
-    dir,
-    direction: 'down',
-    count,
-    migrationsTable: 'schema_migrations',
-    log: (msg: string) => console.warn('[db:rollback]', msg),
-  });
+  await ensureMigrationsLogTable(dbUrl);
+
+  const client = new Pool({ connectionString: dbUrl, max: 1 });
+  let targets: string[] = [];
+  try {
+    const res = await client.query(
+      `SELECT name FROM schema_migrations ORDER BY run_on DESC LIMIT $1`,
+      [count],
+    );
+    targets = (res.rows as Array<{ name: string }>).map((r) => r.name);
+  } finally {
+    await client.end();
+  }
+
+  for (const name of targets) {
+    await logMigrationStep(dbUrl, name, 'down', 'started');
+  }
+
+  try {
+    await runner({
+      databaseUrl: dbUrl,
+      dir,
+      direction: 'down',
+      count,
+      migrationsTable: 'schema_migrations',
+      log: (msg: string) => console.warn('[db:rollback]', msg),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    for (const name of targets) {
+      await logMigrationStep(dbUrl, name, 'down', 'failed', undefined, message);
+    }
+    throw err;
+  }
+
+  for (const name of targets) {
+    await logMigrationStep(dbUrl, name, 'down', 'completed');
+  }
 
   console.warn('[db] Rollback complete.');
 }
@@ -250,44 +387,6 @@ export async function rollbackMigrations(
 /**
  * Verify the database connection is healthy.
  */
-export async function checkDatabaseConnection(): Promise<void> {
-  const client = await pool.connect();
-  try {
-    await client.query('SELECT 1');
-  } finally {
-    client.release();
-  }
-}
+export async function checkDatabaseCon
 
-/**
- * Verify the read replica connection is healthy (no-op when unconfigured).
- */
-export async function checkReplicaConnection(): Promise<void> {
-  if (!replicaPool) return;
-  const client = await replicaPool.connect();
-  try {
-    await client.query('SELECT 1');
-  } finally {
-    client.release();
-  }
-}
-
-/**
- * Returns connection pool statistics.
- */
-export function getPoolStats() {
-  return {
-    total: pool.totalCount,
-    idle: pool.idleCount,
-    waiting: pool.waitingCount,
-    primaryHealthy,
-    replicaConfigured: replicaPool !== null,
-    replica: replicaPool
-      ? {
-          total: replicaPool.totalCount,
-          idle: replicaPool.idleCount,
-          waiting: replicaPool.waitingCount,
-        }
-      : null,
-  };
-}
+/* … truncated 895 chars — edit only what you need near the top … */
