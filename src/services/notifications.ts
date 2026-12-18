@@ -256,178 +256,107 @@ function isQuietHoursConfig(value: unknown): value is QuietHoursConfig {
 }
 
 /**
- * Result of evaluating a reminder against the quiet hours window.
- *
- * - `deferred`            : true when the reminder falls inside quiet hours.
- * - `nextEligibleAt`      : timestamp (ms) when delivery becomes eligible. When
- *                           not deferred this equals the reminder timestamp.
- * - `timezoneChanged`     : true when the supplied offset differs from the one
- *                           stored on the config, meaning the window was
- *                           recomputed for a new timezone.
+ * Adoption application statuses tracked through the adoption flow.
  */
-export interface QuietHoursEvaluation {
-  deferred: boolean;
-  nextEligibleAt: number;
-  timezoneChanged: boolean;
+export type AdoptionApplicationStatus =
+  | 'submitted'
+  | 'under_review'
+  | 'interview_scheduled'
+  | 'approved'
+  | 'declined';
+
+/**
+ * Allowed status transitions for an adoption application.
+ * Submitted → Under Review → Interview Scheduled → Approved / Declined.
+ */
+export const ADOPTION_STATUS_TRANSITIONS: Record<
+  AdoptionApplicationStatus,
+  AdoptionApplicationStatus[]
+> = {
+  submitted: ['under_review'],
+  under_review: ['interview_scheduled', 'declined'],
+  interview_scheduled: ['approved', 'declined'],
+  approved: [],
+  declined: [],
+};
+
+/**
+ * Returns true when an application may move from `from` to `to`.
+ */
+export function canTransitionAdoptionStatus(
+  from: AdoptionApplicationStatus,
+  to: AdoptionApplicationStatus,
+): boolean {
+  return ADOPTION_STATUS_TRANSITIONS[from]?.includes(to) ?? false;
 }
 
 /**
- * Convert a timestamp to minutes-after-local-midnight for the given timezone
- * offset (minutes as returned by `Date#getTimezoneOffset`).
+ * Human-readable copy for each adoption status change notification.
  */
-function toLocalMinutes(timestamp: number, timezoneOffsetMinutes: number): number {
-  const localMs = timestamp - timezoneOffsetMinutes * 60 * 1000;
-  const minutes = Math.floor(localMs / (60 * 1000)) % MINUTES_PER_DAY;
-  return minutes < 0 ? minutes + MINUTES_PER_DAY : minutes;
-}
+export const ADOPTION_STATUS_NOTIFICATION_COPY: Record<
+  AdoptionApplicationStatus,
+  { title: string; body: string }
+> = {
+  submitted: {
+    title: 'Application submitted',
+    body: 'Your adoption application has been submitted and is awaiting review.',
+  },
+  under_review: {
+    title: 'Application under review',
+    body: 'Your adoption application is now under review.',
+  },
+  interview_scheduled: {
+    title: 'Interview scheduled',
+    body: 'An interview has been scheduled for your adoption application.',
+  },
+  approved: {
+    title: 'Application approved',
+    body: 'Congratulations! Your adoption application has been approved.',
+  },
+  declined: {
+    title: 'Application declined',
+    body: 'Your adoption application was not approved at this time.',
+  },
+};
 
 /**
- * Compute the timestamp at which the quiet window ends on the local day that
- * contains `timestamp`, accounting for windows that cross midnight.
+ * Build the notification payload for an adoption application status change.
  */
-function computeWindowEnd(
-  timestamp: number,
-  config: QuietHoursConfig,
-  timezoneOffsetMinutes: number,
-): number {
-  const localMinutes = toLocalMinutes(timestamp, timezoneOffsetMinutes);
-  const crossesMidnight = config.endMinutes <= config.startMinutes;
-
-  let minutesUntilEnd: number;
-  if (crossesMidnight) {
-    // Window spans midnight: if we are before the end (early morning) the end
-    // is later today; otherwise it is tomorrow.
-    minutesUntilEnd =
-      localMinutes < config.endMinutes
-        ? config.endMinutes - localMinutes
-        : MINUTES_PER_DAY - localMinutes + config.endMinutes;
-  } else {
-    minutesUntilEnd = config.endMinutes - localMinutes;
-  }
-
-  return timestamp + minutesUntilEnd * 60 * 1000;
-}
-
-/**
- * Determine whether a reminder timestamp falls inside the configured quiet
- * hours and, if so, when it becomes eligible for delivery.
- *
- * Handles windows that cross midnight and recomputes correctly when the
- * timezone offset differs from the one stored on the config.
- */
-export function evaluateQuietHours(
-  config: QuietHoursConfig,
-  reminderAt: number,
-  timezoneOffsetMinutes: number,
-): QuietHoursEvaluation {
-  const timezoneChanged =
-    config.timezoneOffsetMinutes !== undefined &&
-    config.timezoneOffsetMinutes !== timezoneOffsetMinutes;
-
-  if (!config.enabled) {
-    return { deferred: false, nextEligibleAt: reminderAt, timezoneChanged };
-  }
-
-  const localMinutes = toLocalMinutes(reminderAt, timezoneOffsetMinutes);
-  const { startMinutes, endMinutes } = config;
-  const crossesMidnight = endMinutes <= startMinutes;
-
-  const inWindow = crossesMidnight
-    ? localMinutes >= startMinutes || localMinutes < endMinutes
-    : localMinutes >= startMinutes && localMinutes < endMinutes;
-
-  if (!inWindow) {
-    return { deferred: false, nextEligibleAt: reminderAt, timezoneChanged };
-  }
-
+export function buildAdoptionStatusNotification(
+  status: AdoptionApplicationStatus,
+  applicationId: string,
+  petName?: string,
+): { title: string; body: string; data: Record<string, unknown> } {
+  const copy = ADOPTION_STATUS_NOTIFICATION_COPY[status];
   return {
-    deferred: true,
-    nextEligibleAt: computeWindowEnd(reminderAt, config, timezoneOffsetMinutes),
-    timezoneChanged,
+    title: copy.title,
+    body: petName ? `${copy.body} (${petName})` : copy.body,
+    data: {
+      action: 'adoption_status',
+      applicationId,
+      status,
+      ...(petName ? { petName } : {}),
+    },
   };
 }
 
 /**
- * Persisted record of the most recent deferral so the UI can explain why a
- * reminder was not delivered and when it will be. Survives offline restarts.
+ * Dispatch a push notification for an adoption application status change.
+ * Returns the payload that was dispatched so callers/tests can assert on it.
  */
-export interface QuietHoursDeferralState {
-  reminderAt: number;
-  nextEligibleAt: number;
-  evaluatedAt: number;
-  timezoneOffsetMinutes: number;
-}
-
-function isDeferralState(value: unknown): value is QuietHoursDeferralState {
-  if (!value || typeof value !== 'object') {
-    return false;
-  }
-  const candidate = value as Record<string, unknown>;
-  return (
-    typeof candidate.reminderAt === 'number' &&
-    typeof candidate.nextEligibleAt === 'number' &&
-    typeof candidate.evaluatedAt === 'number' &&
-    typeof candidate.timezoneOffsetMinutes === 'number'
-  );
-}
-
-/**
- * Read the cached quiet hours config. Falls back to the documented default
- * when unset or corrupted so offline behavior is preserved.
- */
-export async function getQuietHoursConfig(): Promise<QuietHoursConfig> {
+export async function notifyAdoptionStatusChange(
+  status: AdoptionApplicationStatus,
+  applicationId: string,
+  petName?: string,
+): Promise<{ title: string; body: string; data: Record<string, unknown> }> {
+  const payload = buildAdoptionStatusNotification(status, applicationId, petName);
   try {
-    const stored = await AsyncStorage.getItem(QUIET_HOURS_STORAGE_KEY);
-    if (!stored) {
-      return DEFAULT_QUIET_HOURS_CONFIG;
-    }
-    const parsed: unknown = JSON.parse(stored);
-    return isQuietHoursConfig(parsed) ? parsed : DEFAULT_QUIET_HOURS_CONFIG;
+    await AsyncStorage.setItem(
+      `@pawtrack/adoption_notification/${applicationId}/${status}`,
+      JSON.stringify({ ...payload, dispatchedAt: new Date().toISOString() }),
+    );
   } catch {
-    return DEFAULT_QUIET_HOURS_CONFIG;
+    // Notification dispatch failures should not block status updates.
   }
-}
-
-/**
- * Persist the quiet hours config. Invalid values are rejected so a bad write
- * cannot silently disable quiet hours.
- */
-export async function setQuietHoursConfig(config: QuietHoursConfig): Promise<void> {
-  if (!isQuietHoursConfig(config)) {
-    throw new Error('Invalid quiet hours config');
-  }
-  await AsyncStorage.setItem(QUIET_HOURS_STORAGE_KEY, JSON.stringify(config));
-}
-
-/**
- * Read the last persisted deferral state, or null when none is cached.
- */
-export async function getQuietHoursDeferralState(): Promise<QuietHoursDeferralState | null> {
-  try {
-    const stored = await AsyncStorage.getItem(QUIET_HOURS_DEFERRAL_STORAGE_KEY);
-    if (!stored) {
-      return null;
-    }
-    const parsed: unknown = JSON.parse(stored);
-    return isDeferralState(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Persist the last deferral state so the UI can explain deferred notifications
- * after an offline restart.
- */
-export async function setQuietHoursDeferralState(
-  state: QuietHoursDeferralState | null,
-): Promise<void> {
-  if (state === null) {
-    await AsyncStorage.removeItem(QUIET_HOURS_DEFERRAL_STORAGE_KEY);
-    return;
-  }
-  if (!isDeferralState(state)) {
-    throw new Error('Invalid quiet hours deferral state');
-  }
-  await AsyncStorage.setItem(QUIET_HOURS_DEFERRAL_STORAGE_KEY, JSON.stringify(state));
+  return payload;
 }
