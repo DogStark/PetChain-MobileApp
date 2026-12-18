@@ -2,6 +2,9 @@ import { UserRole } from '../../models/UserRole';
 import { store, type StoredUser } from '../../server/store';
 import referralService from '../referralService';
 
+// Conversions only qualify after the 30-day period, so convert "31 days later".
+const AFTER_QUALIFYING_PERIOD = new Date(Date.now() + 31 * 24 * 60 * 60 * 1000);
+
 function user(id: string, email: string, phone?: string): StoredUser {
   const t = new Date().toISOString();
   return {
@@ -75,7 +78,11 @@ describe('referralService fraud prevention', () => {
       updatedAt: new Date().toISOString(),
     });
 
-    const conversion = referralService.completeReferralConversion('referred-1', 'record-1');
+    const conversion = referralService.completeReferralConversion(
+      'referred-1',
+      'record-1',
+      AFTER_QUALIFYING_PERIOD,
+    );
     const second = referralService.createPendingReferral(code, 'referred-2', {
       deviceFingerprint: 'same-device',
     });
@@ -111,8 +118,8 @@ describe('referralService fraud prevention', () => {
       updatedAt: new Date().toISOString(),
     });
 
-    referralService.completeReferralConversion('referred-1', 'record-1');
-    referralService.completeReferralConversion('referred-1', 'record-1');
+    referralService.completeReferralConversion('referred-1', 'record-1', AFTER_QUALIFYING_PERIOD);
+    referralService.completeReferralConversion('referred-1', 'record-1', AFTER_QUALIFYING_PERIOD);
     const stats = referralService.getReferralStats('referrer-1');
 
     expect(stats.successfulConversions).toBe(1);
@@ -131,6 +138,7 @@ describe('referralService credit redemption', () => {
       amount,
       status: 'active',
       awardedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
     });
   }
 
