@@ -18,7 +18,7 @@ import {
 import { PetProvider } from './src/context/PetContext';
 import { ThemeProvider } from './src/context/ThemeContext';
 import { ToastProvider } from './src/context/ToastContext';
-import i18n, { isRTL } from './src/i18n';
+import { getDeviceLanguage, isRTL } from './src/i18n';
 import AppNavigator, { handleNotificationDeepLink } from './src/navigation/AppNavigator';
 import LockScreen from './src/screens/LockScreen';
 import {
@@ -66,15 +66,16 @@ try {
   throw error;
 }
 
-// Apply RTL direction based on the active language at startup.
+// Apply RTL direction based on the device locale at startup.
 //
 // I18nManager.forceRTL only takes effect after a full app reload, so we apply
-// it here — at the controlled startup boundary — and never mid-session. If the
-// persisted direction no longer matches the active language (e.g. the user
-// switched to Arabic/Hebrew), we flip the flag and let the next launch pick it
-// up. Persisted preferences are untouched, so switching direction can never
+// it here — at the controlled startup boundary — and never mid-session. The
+// active i18n language is still 'en' at this point (the saved preference loads
+// later), so we read the device locale instead. If the persisted direction no
+// longer matches, we flip the flag and let the next launch pick it up.
+// Persisted preferences are untouched, so switching direction can never
 // corrupt stored settings.
-const startupRTL = isRTL(i18n.language);
+const startupRTL = isRTL(getDeviceLanguage());
 I18nManager.allowRTL(true);
 if (I18nManager.isRTL !== startupRTL) {
   I18nManager.forceRTL(startupRTL);

@@ -43,6 +43,7 @@ import { getUserProfile, saveUserProfile, updateUserProfile } from '../services/
 import { useAppTheme } from '../theme';
 import { isHapticEnabled, setHapticEnabled } from '../utils/hapticFeedback';
 import { formatAddress } from '../utils/localeValues';
+import { directionalValue } from '../utils/rtl';
 import { useTheme, type ThemeMode } from '../utils/useTheme';
 
 // ─── App version info ─────────────────────────────────────────────────────────
@@ -854,7 +855,9 @@ const SettingsScreen: React.FC<Props> = ({ onLogout, onOpenSyncRetryDetail }) =>
           <Text style={[styles.rowLabel, { color: colors.text }]}>
             {t('settings.changePassword')}
           </Text>
-          <Text style={[styles.chevron, { color: colors.placeholder }]}>›</Text>
+          <Text style={[styles.chevron, { color: colors.placeholder }]}>
+            {directionalValue('›', '‹')}
+          </Text>
         </TouchableOpacity>
 
         {biometricAvailable && (
@@ -962,14 +965,18 @@ const SettingsScreen: React.FC<Props> = ({ onLogout, onOpenSyncRetryDetail }) =>
           <Text style={[styles.rowLabel, { color: colors.text }]}>
             {t('settings.exportData', 'Export My Data')}
           </Text>
-          <Text style={[styles.chevron, { color: colors.placeholder }]}>›</Text>
+          <Text style={[styles.chevron, { color: colors.placeholder }]}>
+            {directionalValue('›', '‹')}
+          </Text>
         </TouchableOpacity>
         <RowSeparator />
         <TouchableOpacity style={styles.row} onPress={() => void Linking.openURL(PRIVACY_URL)}>
           <Text style={[styles.rowLabel, { color: colors.text }]}>
             {t('settings.privacyPolicy')}
           </Text>
-          <Text style={[styles.chevron, { color: colors.placeholder }]}>›</Text>
+          <Text style={[styles.chevron, { color: colors.placeholder }]}>
+            {directionalValue('›', '‹')}
+          </Text>
         </TouchableOpacity>
       </View>
 
@@ -1016,7 +1023,9 @@ const SettingsScreen: React.FC<Props> = ({ onLogout, onOpenSyncRetryDetail }) =>
               <Text style={[styles.rowLabel, { color: colors.text }]}>
                 {t('settings.syncRetryDetails', 'Retry details')}
               </Text>
-              <Text style={[styles.chevron, { color: colors.placeholder }]}>›</Text>
+              <Text style={[styles.chevron, { color: colors.placeholder }]}>
+                {directionalValue('›', '‹')}
+              </Text>
             </TouchableOpacity>
           </>
         ) : null}
@@ -1039,7 +1048,9 @@ const SettingsScreen: React.FC<Props> = ({ onLogout, onOpenSyncRetryDetail }) =>
           <Text style={[styles.rowLabel, { color: colors.text }]}>
             {t('settings.termsOfService')}
           </Text>
-          <Text style={[styles.chevron, { color: colors.placeholder }]}>›</Text>
+          <Text style={[styles.chevron, { color: colors.placeholder }]}>
+            {directionalValue('›', '‹')}
+          </Text>
         </TouchableOpacity>
       </View>
 
