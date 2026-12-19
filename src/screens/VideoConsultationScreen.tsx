@@ -47,6 +47,7 @@ import consentService, {
   CONSENT_POLICY_VERSION,
   type ConsentScope,
 } from '../services/consultationConsentService';
+import { createIceRestartController } from '../services/telemedicineReconnect';
 import { logError } from '../utils/errorLogger';
 import { networkMonitor } from '../utils/networkMonitor';
 
@@ -180,6 +181,9 @@ const VideoConsultationScreen: React.FC<Props> = ({
   const qualityTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   /** Accumulated stats for Sentry post-call logging */
   const statsHistoryRef = useRef<NetworkStats[]>([]);
+  const iceRestartControllerRef = useRef<ReturnType<typeof createIceRestartController> | null>(null);
+  const [isReconnecting, setIsReconnecting] = useState(false);
+  const [reconnectError, setReconnectError] = useState<string | null>(null);
 
   // ---- Network quality monitoring ----------------------------------------
   const startQualityMonitor = useCallback((pc: RTCPeerConnection) => {
@@ -469,10 +473,53 @@ const VideoConsultationScreen: React.FC<Props> = ({
         }
       };
 
+      // ICE connection monitoring / restart (issue #1432)
+      iceRestartControllerRef.current?.dispose();
+      iceRestartControllerRef.current = createIceRestartController({
+        pc: pc as any,
+        delayMs: 3000,
+        maxAttempts: 3,
+        onReconnecting: () => {
+          setIsReconnecting(true);
+          setReconnectError(null);
+          setCallState('connecting');
+        },
+        onRecovered: () => {
+          setIsReconnecting(false);
+          setReconnectError(null);
+        },
+        onExhausted: () => {
+          setIsReconnecting(false);
+          const message = 'Connection could not be restored after multiple attempts.';
+          setReconnectError(message);
+          setCallState('ended');
+          try {
+            socketRef.current?.emit('leave_room', { consultationId, userId });
+          } catch {}
+          try {
+            pc.close();
+          } catch {}
+          Alert.alert('Call ended', message);
+        },
+        sendOffer: (offer) => {
+          socketRef.current?.emit('offer', { consultationId, sdp: offer });
+        },
+      });
+
+      (pc as any).oniceconnectionstatechange = () => {
+        const state = (pc as any).iceConnectionState as string;
+        iceRestartControllerRef.current?.handleState(state as any);
+        if (state === 'connected' || state === 'completed') {
+          setIsReconnecting(false);
+        } else if (state === 'failed' || state === 'disconnected') {
+          // handled by controller (schedules restart after 3s)
+        }
+      };
+
       pcRef.current = pc;
       return pc;
     },
-    [consultationId, startQualityMonitor],
+    [consultationId, startQualityMonitor, userId],
   );
 
   // ---- Connect to signaling server & join room ---------------------------
@@ -789,12 +836,17 @@ const VideoConsultationScreen: React.FC<Props> = ({
     );
   }
 
-  // Connecting
+  // Connecting / Reconnecting
   if (callState === 'connecting' || callState === 'idle') {
     return (
       <View style={styles.centered}>
         <ActivityIndicator size="large" color="#4A90E2" />
-        <Text style={styles.connectingText}>Connecting to consultation…</Text>
+        <Text style={styles.connectingText}>
+          {isReconnecting ? 'Reconnecting to consultation…' : 'Connecting to consultation…'}
+        </Text>
+        {isReconnecting ? (
+          <Text style={styles.endedSub}>Network interruption detected. Retrying ICE connection.</Text>
+        ) : null}
       </View>
     );
   }
@@ -805,9 +857,11 @@ const VideoConsultationScreen: React.FC<Props> = ({
       <View style={styles.centered}>
         <Text style={styles.endedTitle}>Consultation Ended</Text>
         <Text style={styles.endedSub}>
-          {consentGiven
-            ? 'You allowed this session to be recorded into the medical record.'
-            : 'This session was not recorded.'}
+          {reconnectError
+            ? reconnectError
+            : consentGiven
+              ? 'You allowed this session to be recorded into the medical record.'
+              : 'This session was not recorded.'}
         </Text>
         <TouchableOpacity style={styles.doneBtn} onPress={onEnd}>
           <Text style={styles.doneBtnText}>Done</Text>
