@@ -171,6 +171,9 @@ const NotificationSettingsScreen: React.FC = () => {
         Default: minimal. Notification actions continue to work in every mode without
         embedding sensitive data in the payload.
       </Text>
+      <Text style={styles.footnote}>
+        Geofence zone enter/exit alerts are configured per pet (Home, Vet clinic, Park) with SOS, appointment, and general channels.
+      </Text>
     </ScrollView>
   );
 };

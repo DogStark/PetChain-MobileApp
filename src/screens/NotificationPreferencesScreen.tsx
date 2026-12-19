@@ -365,6 +365,13 @@ const NotificationPreferencesScreen: React.FC<Props> = ({
           </Text>
         )}
 
+        <SectionHeader title="Geofence Zones" />
+        <View style={styles.card}>
+          <Text style={styles.rowLabel}>
+            Per-pet geofence zones (Home, Vet clinic, Park) and enter/exit channel settings are configured from each pet profile.
+          </Text>
+        </View>
+
         <TouchableOpacity
           style={[styles.saveBtn, saving && styles.saveBtnDisabled]}
           onPress={() => void handleSave()}
