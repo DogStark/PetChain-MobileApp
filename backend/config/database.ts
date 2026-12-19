@@ -291,3 +291,43 @@ export function getPoolStats() {
       : null,
   };
 }
+
+let poolStatsInterval: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * Emits structured pool stats logs on a fixed interval (default: 60s).
+ * Safe to call multiple times; only one interval is active.
+ */
+export function startPoolStatsLogger(intervalMs = 60_000): ReturnType<typeof setInterval> {
+  if (poolStatsInterval) return poolStatsInterval;
+
+  const emit = () => {
+    const stats = getPoolStats();
+    console.log(
+      JSON.stringify({
+        event: 'db_pool_stats',
+        timestamp: new Date().toISOString(),
+        pool: {
+          total: stats.total,
+          idle: stats.idle,
+          waiting: stats.waiting,
+          active: Math.max(0, stats.total - stats.idle),
+          max: Number(process.env.DB_POOL_MAX) || 20,
+        },
+        primaryHealthy: stats.primaryHealthy,
+        replica: stats.replica,
+      }),
+    );
+  };
+
+  emit();
+  poolStatsInterval = setInterval(emit, intervalMs);
+  poolStatsInterval.unref?.();
+  return poolStatsInterval;
+}
+
+export function stopPoolStatsLogger(): void {
+  if (!poolStatsInterval) return;
+  clearInterval(poolStatsInterval);
+  poolStatsInterval = null;
+}
