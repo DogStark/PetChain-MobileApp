@@ -365,6 +365,19 @@ export async function logDoseIdempotent(
   }
   await dbAddDoseLog(withId);
   scheduleWidgetRefresh();
+
+  // Queue offline dose write for sync with client-generated idempotency key.
+  try {
+    const meds = await getMedications();
+    const med = meds.find((m) => m.id === withId.medicationId);
+    if (med?.petId) {
+      const { queueDoseLogForSync } = await import('./doseLogSyncService');
+      await queueDoseLogForSync({ ...withId, petId: med.petId });
+    }
+  } catch {
+    // Local log is authoritative; sync queue can be retried later.
+  }
+
   return { log: withId, duplicate: false };
 }
 

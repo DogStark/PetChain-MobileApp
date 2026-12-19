@@ -12,6 +12,164 @@ const router = express.Router();
 // All medication routes require authentication
 router.use(authenticateJWT);
 
+// ── Offline dose log sync + conflict resolution (#1425) ─────────────────────
+
+type DoseLogState = 'pending' | 'taken' | 'missed' | 'skipped' | 'snoozed';
+interface StoredDoseLog {
+  id: string;
+  idempotencyKey: string;
+  medicationId: string;
+  petId: string;
+  scheduledFor: string;
+  takenAt: string;
+  state: DoseLogState;
+  deviceId?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+interface DoseLogConflict {
+  id: string;
+  medicationId: string;
+  petId: string;
+  scheduledFor: string;
+  idempotencyKey: string;
+  local: StoredDoseLog;
+  remote: StoredDoseLog;
+  status: 'open' | 'resolved';
+  resolution?: 'keep_local' | 'keep_remote';
+  resolvedAt?: string;
+  resolvedByDeviceId?: string;
+}
+
+const doseLogsByKey = new Map<string, StoredDoseLog>();
+const doseLogConflicts = new Map<string, DoseLogConflict>();
+
+function doseConflictId(medicationId: string, scheduledFor: string) {
+  return `doseconflict:${medicationId}:${scheduledFor}`;
+}
+
+router.post('/dose-logs/sync', (req: AuthenticatedRequest, res) => {
+  const body = req.body as { doseLogs?: Array<Partial<StoredDoseLog> & { idempotencyKey: string }> };
+  const incoming = Array.isArray(body?.doseLogs) ? body.doseLogs : [];
+  const results: Array<{ idempotencyKey: string; status: 'duplicate' | 'created' | 'conflict'; doseLog?: StoredDoseLog; conflict?: DoseLogConflict }> = [];
+
+  for (const item of incoming) {
+    const key = String(item.idempotencyKey || '').trim();
+    if (!key) {
+      return sendError(res, 400, 'VALIDATION_ERROR', 'Each dose log requires idempotencyKey');
+    }
+
+    const existing = doseLogsByKey.get(key);
+    if (existing) {
+      results.push({ idempotencyKey: key, status: 'duplicate', doseLog: existing });
+      continue;
+    }
+
+    // True conflict: same medication+scheduledFor already logged with different key
+    // and different device/time (different write). Surface for user resolution.
+    const conflicting = [...doseLogsByKey.values()].find(
+      (d) =>
+        d.medicationId === item.medicationId &&
+        d.scheduledFor === item.scheduledFor &&
+        d.idempotencyKey !== key,
+    );
+
+    const record: StoredDoseLog = {
+      id: store.newId(),
+      idempotencyKey: key,
+      medicationId: String(item.medicationId || ''),
+      petId: String(item.petId || ''),
+      scheduledFor: String(item.scheduledFor || ''),
+      takenAt: String(item.takenAt || ''),
+      state: (item.state as DoseLogState) || 'taken',
+      deviceId: item.deviceId ? String(item.deviceId) : undefined,
+      notes: item.notes ? String(item.notes) : undefined,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (conflicting && (conflicting.takenAt !== record.takenAt || conflicting.deviceId !== record.deviceId)) {
+      const conflictKey = doseConflictId(record.medicationId, record.scheduledFor);
+      const existingConflict = doseLogConflicts.get(conflictKey);
+      if (existingConflict) {
+        // Resolution already exists/synced; do not create a duplicate conflict card.
+        if (existingConflict.status === 'resolved') {
+          results.push({ idempotencyKey: key, status: 'duplicate', doseLog: existingConflict.resolution === 'keep_local' ? existingConflict.local : existingConflict.remote, conflict: existingConflict });
+          // keep idempotency mapping to resolved winner to make retries safe
+          doseLogsByKey.set(key, existingConflict.resolution === 'keep_local' ? existingConflict.local : existingConflict.remote);
+          continue;
+        }
+        results.push({ idempotencyKey: key, status: 'conflict', conflict: existingConflict });
+        continue;
+      }
+
+      const conflict: DoseLogConflict = {
+        id: conflictKey,
+        medicationId: record.medicationId,
+        petId: record.petId,
+        scheduledFor: record.scheduledFor,
+        idempotencyKey: key,
+        local: record,
+        remote: conflicting,
+        status: 'open',
+      };
+      doseLogConflicts.set(conflict.id, conflict);
+      // Store local record under key so retries are deduped but don't create more conflicts.
+      doseLogsByKey.set(key, record);
+      results.push({ idempotencyKey: key, status: 'conflict', doseLog: record, conflict });
+      continue;
+    }
+
+    doseLogsByKey.set(key, record);
+    results.push({ idempotencyKey: key, status: 'created', doseLog: record });
+  }
+
+  return res.json(ok({ results }));
+});
+
+router.get('/dose-logs/conflicts', (req: AuthenticatedRequest, res) => {
+  const petId = (req.query as Record<string, string | undefined>).petId;
+  let list = [...doseLogConflicts.values()];
+  if (petId) list = list.filter((c) => c.petId === petId);
+  return res.json(ok(list));
+});
+
+router.post('/dose-logs/conflicts/:id/resolve', (req: AuthenticatedRequest, res) => {
+  const conflict = doseLogConflicts.get(req.params.id);
+  if (!conflict) return sendError(res, 404, 'NOT_FOUND', 'Dose log conflict not found');
+
+  if (conflict.status === 'resolved') {
+    // Idempotent: resolution choice synced once across devices.
+    return res.json(ok(conflict, 'Conflict already resolved'));
+  }
+
+  const body = req.body as { resolution?: 'keep_local' | 'keep_remote'; deviceId?: string };
+  if (body.resolution !== 'keep_local' && body.resolution !== 'keep_remote') {
+    return sendError(res, 400, 'VALIDATION_ERROR', 'resolution must be keep_local or keep_remote');
+  }
+
+  conflict.status = 'resolved';
+  conflict.resolution = body.resolution;
+  conflict.resolvedAt = new Date().toISOString();
+  conflict.resolvedByDeviceId = body.deviceId;
+  doseLogConflicts.set(conflict.id, conflict);
+
+  const winner = body.resolution === 'keep_local' ? conflict.local : conflict.remote;
+  doseLogsByKey.set(conflict.local.idempotencyKey, winner);
+  doseLogsByKey.set(conflict.remote.idempotencyKey, winner);
+
+  void logAuditTrail({
+    req,
+    entityType: 'medication_dose_log_conflict',
+    entityId: conflict.id,
+    action: 'UPDATE',
+    before: null,
+    after: conflict,
+  });
+
+  return res.json(ok(conflict, 'Conflict resolved'));
+});
+
 router.get('/', (req: AuthenticatedRequest, res) => {
   const petId = (req.query as Record<string, string | undefined>).petId;
 
