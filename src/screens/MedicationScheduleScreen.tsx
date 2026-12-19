@@ -24,6 +24,13 @@ import {
   type DoseLog,
   type Medication,
 } from '../services/medicationService';
+import {
+  getHouseholdCaregivers,
+  getPrimaryOwnerFallback,
+  recordCaregiverAssignment,
+  type HouseholdCaregiver,
+} from '../services/familySharingService';
+import { reminderService } from '../services/reminderService';
 
 // A jump larger than this (in ms) between the device clock and the trusted
 // server/ledger clock is treated as tampering rather than normal drift.
@@ -86,6 +93,13 @@ export const MedicationScheduleScreen: React.FC<Props> = ({ serverTimeProvider }
   const [endDate, setEndDate] = useState('');
   const [historyPage, setHistoryPage] = useState(1);
 
+  // Recurring task caregiver assignment.
+  const [caregivers, setCaregivers] = useState<HouseholdCaregiver[]>([]);
+  const [selectedCaregiverId, setSelectedCaregiverId] = useState<string>('');
+  const [taskTitle, setTaskTitle] = useState('');
+  const [lastTaskId, setLastTaskId] = useState<string | null>(null);
+  const [lastAssigneeId, setLastAssigneeId] = useState<string | null>(null);
+
   const reconcileClock = useCallback(async () => {
     const deviceNow = Date.now();
     let serverNow: number | null = null;
@@ -136,6 +150,83 @@ export const MedicationScheduleScreen: React.FC<Props> = ({ serverTimeProvider }
   useEffect(() => {
     void loadHistory();
   }, [loadHistory]);
+
+  useEffect(() => {
+    void (async () => {
+      const members = await getHouseholdCaregivers();
+      setCaregivers(members);
+    })();
+  }, []);
+
+  const resolveAssignee = useCallback(() => {
+    const selected = caregivers.find((c) => c.id === selectedCaregiverId);
+    return selected ?? getPrimaryOwnerFallback(caregivers);
+  }, [caregivers, selectedCaregiverId]);
+
+  const handleCreateRecurringTask = useCallback(async () => {
+    const title = taskTitle.trim() || 'Recurring care task';
+    const assignee = resolveAssignee();
+    const taskId = `task-${Date.now()}`;
+    await reminderService.createReminder({
+      id: taskId,
+      title,
+      body: `Assigned to ${assignee?.name ?? 'primary owner'}`,
+      scheduledAt: Date.now() + 60 * 60 * 1000,
+      metadata: { taskType: 'recurring_task' },
+      assigneeId: assignee?.id,
+      assigneeName: assignee?.name ?? 'Primary owner',
+    });
+    if (lastTaskId && lastAssigneeId !== (assignee?.id ?? null)) {
+      await recordCaregiverAssignment({
+        taskId: lastTaskId,
+        taskType: 'recurring_task',
+        previousCaregiverId: lastAssigneeId,
+        nextCaregiverId: assignee?.id ?? null,
+        previousCaregiverName:
+          caregivers.find((c) => c.id === lastAssigneeId)?.name ?? 'Primary owner',
+        nextCaregiverName: assignee?.name ?? 'Primary owner',
+        reason: 'reassigned',
+      });
+    }
+    setLastTaskId(taskId);
+    setLastAssigneeId(assignee?.id ?? null);
+    setTaskTitle('');
+    Alert.alert('Recurring task scheduled', `Assigned to ${assignee?.name ?? 'primary owner'}.`);
+  }, [caregivers, lastAssigneeId, lastTaskId, resolveAssignee, taskTitle]);
+
+  const handleReassignTask = useCallback(async () => {
+    if (!lastTaskId) {
+      Alert.alert('No task', 'Create a recurring task first.');
+      return;
+    }
+    const assignee = resolveAssignee();
+    const nextId = assignee?.id ?? null;
+    if (nextId === lastAssigneeId) {
+      Alert.alert('No change', 'Select a different caregiver to reassign.');
+      return;
+    }
+    await recordCaregiverAssignment({
+      taskId: lastTaskId,
+      taskType: 'recurring_task',
+      previousCaregiverId: lastAssigneeId,
+      nextCaregiverId: nextId,
+      previousCaregiverName:
+        caregivers.find((c) => c.id === lastAssigneeId)?.name ?? 'Primary owner',
+      nextCaregiverName: assignee?.name ?? 'Primary owner',
+      reason: 'manual_reassignment',
+    });
+    await reminderService.createReminder({
+      id: `${lastTaskId}:${Date.now()}`,
+      title: 'Recurring care task reassigned',
+      body: `Assigned to ${assignee?.name ?? 'primary owner'}`,
+      scheduledAt: Date.now() + 60 * 60 * 1000,
+      metadata: { taskType: 'recurring_task', reassignedTaskId: lastTaskId },
+      assigneeId: assignee?.id,
+      assigneeName: assignee?.name ?? 'Primary owner',
+    });
+    setLastAssigneeId(nextId);
+    Alert.alert('Task reassigned', `Assigned to ${assignee?.name ?? 'primary owner'}.`);
+  }, [caregivers, lastAssigneeId, lastTaskId, resolveAssignee]);
 
   const isTimeTrusted = clock.trust === 'trusted';
 
@@ -285,7 +376,46 @@ export const MedicationScheduleScreen: React.FC<Props> = ({ serverTimeProvider }
         ListEmptyComponent={<Text style={styles.empty}>No medication schedules yet.</Text>}
         ListFooterComponent={
           <View style={styles.historySection}>
-            <Text style={styles.sectionTitle}>Medication administration history</Text>
+            <Text style={styles.sectionTitle}>Recurring care task</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Task name (e.g. Morning medication)"
+              value={taskTitle}
+              onChangeText={setTaskTitle}
+              accessibilityLabel="Recurring task name"
+            />
+            <Text style={styles.meta}>Assign caregiver (falls back to primary owner when unassigned)</Text>
+            <View style={styles.chipsRow}>
+              <TouchableOpacity
+                style={[styles.chip, selectedCaregiverId === '' && styles.chipSelected]}
+                onPress={() => setSelectedCaregiverId('')}
+                accessibilityRole="button"
+                accessibilityLabel="Unassigned caregiver"
+              >
+                <Text style={styles.chipText}>Unassigned (Primary owner)</Text>
+              </TouchableOpacity>
+              {caregivers.map((c) => (
+                <TouchableOpacity
+                  key={c.id}
+                  style={[styles.chip, selectedCaregiverId === c.id && styles.chipSelected]}
+                  onPress={() => setSelectedCaregiverId(c.id)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Assign caregiver ${c.name}`}
+                >
+                  <Text style={styles.chipText}>{c.name}{c.isPrimaryOwner ? ' (Owner)' : ''}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <View style={styles.pagination}>
+              <TouchableOpacity style={styles.pageButton} onPress={() => void handleCreateRecurringTask()} accessibilityRole="button">
+                <Text style={styles.pageButtonText}>Create task</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.pageButton} onPress={() => void handleReassignTask()} accessibilityRole="button">
+                <Text style={styles.pageButtonText}>Reassign</Text>
+              </TouchableOpacity>
+            </View>
+
+            <Text style={[styles.sectionTitle, { marginTop: 20 }]}>Medication administration history</Text>
 
             <View style={styles.filterBar}>
               <TextInput
@@ -423,6 +553,11 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     marginRight: 8,
     marginBottom: 8,
+  },
+  chipSelected: {
+    backgroundColor: '#BBD3FB',
+    borderWidth: 1,
+    borderColor: '#2F6FED',
   },
   chipText: { color: '#1A4FA3', fontSize: 12, fontWeight: '500' },
   historyRow: { paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#EEE' },
