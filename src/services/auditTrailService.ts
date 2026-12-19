@@ -22,6 +22,16 @@ export interface AuditTrailEntry {
   createdAt: string;
 }
 
+export interface CarePlanAcknowledgement {
+  taskId: string;
+  appointmentId: string;
+  petId: string;
+  taskTitle: string;
+  completedByUserId: string;
+  completedAt: string;
+  notes?: string;
+}
+
 interface ApiResponse<T> {
   success: boolean;
   data: T;
@@ -103,4 +113,35 @@ export async function exportAuditTrailCsv(params: {
   }
 }
 
-export default { getAuditTrail, exportAuditTrailCsv };
+export async function recordCarePlanAcknowledgement(
+  acknowledgement: CarePlanAcknowledgement,
+): Promise<void> {
+  try {
+    await apiClient.post('/audit-trail', {
+      entityType: 'care_plan_task',
+      entityId: acknowledgement.taskId,
+      action: 'UPDATE',
+      afterData: {
+        event: 'care_plan_task_acknowledged',
+        appointmentId: acknowledgement.appointmentId,
+        petId: acknowledgement.petId,
+        taskTitle: acknowledgement.taskTitle,
+        completedByUserId: acknowledgement.completedByUserId,
+        completedAt: acknowledgement.completedAt,
+        notes: acknowledgement.notes ?? null,
+        hipaaAudit: true,
+      },
+      changedBy: acknowledgement.completedByUserId,
+    });
+  } catch (err) {
+    // Keep acknowledgement history usable offline; callers persist local state.
+    logError(err, {
+      service: 'auditTrailService',
+      action: 'record_care_plan_acknowledgement',
+      taskId: acknowledgement.taskId,
+      appointmentId: acknowledgement.appointmentId,
+    });
+  }
+}
+
+export default { getAuditTrail, exportAuditTrailCsv, recordCarePlanAcknowledgement };
