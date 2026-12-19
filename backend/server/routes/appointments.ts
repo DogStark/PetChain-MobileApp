@@ -659,4 +659,88 @@ function minGapBetweenRanges(start1: Date, end1: Date, start2: Date, end2: Date)
   return 0; // Ranges overlap
 }
 
+// ─── Care plan tasks (#1289) ─────────────────────────────────────────────────
+
+interface CarePlanTask {
+  id: string;
+  appointmentId: string;
+  petId?: string;
+  description: string;
+  dueDate?: string;
+  assignedCaregiver?: string;
+  reminderAt?: string;
+  completedAt?: string | null;
+  archivedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const carePlanTasks = new Map<string, CarePlanTask>();
+
+router.post('/:id/care-plan-tasks', (req: AuthenticatedRequest, res) => {
+  const appt = store.appointments.get(req.params.id);
+  if (!appt) return sendError(res, 404, 'NOT_FOUND', 'Appointment not found');
+
+  const body = req.body as Partial<CarePlanTask>;
+  if (!body.description?.trim()) {
+    return sendError(res, 400, 'VALIDATION_ERROR', 'description is required');
+  }
+
+  const now = new Date().toISOString();
+  const task: CarePlanTask = {
+    id: store.newId(),
+    appointmentId: appt.id,
+    petId: appt.petId,
+    description: body.description.trim(),
+    dueDate: body.dueDate,
+    assignedCaregiver: body.assignedCaregiver?.trim(),
+    reminderAt: body.reminderAt,
+    completedAt: null,
+    archivedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  carePlanTasks.set(task.id, task);
+
+  // Mark appointment as having a care plan (extends appointment data model).
+  (appt as any).carePlanCompletedAt = (appt as any).carePlanCompletedAt || now;
+  store.appointments.set(appt.id, appt);
+
+  return res.status(201).json({ success: true, data: task, timestamp: now });
+});
+
+router.get('/:id/care-plan-tasks', (req: AuthenticatedRequest, res) => {
+  const appt = store.appointments.get(req.params.id);
+  if (!appt) return sendError(res, 404, 'NOT_FOUND', 'Appointment not found');
+  const includeArchived = req.query.includeArchived === 'true';
+  const tasks = [...carePlanTasks.values()]
+    .filter((t) => t.appointmentId === appt.id && (includeArchived || !t.archivedAt))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return res.json({ success: true, data: tasks, total: tasks.length, timestamp: new Date().toISOString() });
+});
+
+router.patch('/:id/care-plan-tasks/:taskId', (req: AuthenticatedRequest, res) => {
+  const task = carePlanTasks.get(req.params.taskId);
+  if (!task || task.appointmentId !== req.params.id) {
+    return sendError(res, 404, 'NOT_FOUND', 'Care plan task not found');
+  }
+  const body = req.body as Partial<CarePlanTask>;
+  const now = new Date().toISOString();
+  const next: CarePlanTask = {
+    ...task,
+    ...(body.description !== undefined ? { description: String(body.description) } : {}),
+    ...(body.dueDate !== undefined ? { dueDate: body.dueDate } : {}),
+    ...(body.assignedCaregiver !== undefined ? { assignedCaregiver: body.assignedCaregiver } : {}),
+    ...(body.reminderAt !== undefined ? { reminderAt: body.reminderAt } : {}),
+    ...(body.completedAt !== undefined ? { completedAt: body.completedAt } : {}),
+    ...(body.archivedAt !== undefined ? { archivedAt: body.archivedAt } : {}),
+    updatedAt: now,
+  };
+  if (next.completedAt && !next.archivedAt && body.archiveOnComplete) {
+    next.archivedAt = now;
+  }
+  carePlanTasks.set(task.id, next);
+  return res.json({ success: true, data: next, timestamp: now });
+});
+
 export default router;
