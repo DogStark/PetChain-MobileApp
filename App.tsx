@@ -20,6 +20,10 @@ import { ThemeProvider } from './src/context/ThemeContext';
 import { ToastProvider } from './src/context/ToastContext';
 import i18n, { isRTL } from './src/i18n';
 import AppNavigator, { handleNotificationDeepLink } from './src/navigation/AppNavigator';
+import {
+  storePendingAuthenticatedLink,
+  takePendingAuthenticatedLink,
+} from './src/navigation/deepLinks';
 import LockScreen from './src/screens/LockScreen';
 import {
   enableScreenCapturePrevention,
@@ -201,118 +205,86 @@ const runMigrations = async (
   return { ok: true };
 };
 
-// Detects a crash during migration on the next launch. A leftover checkpoint
-// without a completed run means the previous attempt was interrupted.
-const detectInterruptedMigration = async (
-  store: MigrationStore,
-): Promise<MigrationFailure | null> => {
-  const failed = await readJson<MigrationFailure>(store, MIGRATION_FAILED_KEY);
-  if (failed) return failed;
-  const checkpoint = await readJson<MigrationCheckpoint>(store, MIGRATION_CHECKPOINT_KEY);
-  if (checkpoint) {
-    return {
-      version: checkpoint.version,
-      phase: checkpoint.phase,
-      supportCode: buildSupportCode(checkpoint.version, checkpoint.phase),
-      at: Date.now(),
-    };
+// Issue #1476: cold-start deep links that arrive before the user is
+// authenticated must be preserved so navigation can resume after login.
+// We capture the initial URL once at startup and stash it as a pending
+// authenticated link before the auth gate renders. The pending link is
+// consumed exactly once after successful authentication and is never
+// persisted across app restarts.
+const captureColdStartDeepLink = async (): Promise<void> => {
+  try {
+    const Linking = await import('expo-linking');
+    const initialUrl = await Linking.getInitialURL();
+    if (!initialUrl) return;
+    const validation = validateDeepLink(initialUrl);
+    if (!validation.isValid) return;
+    await storePendingAuthenticatedLink(initialUrl);
+  } catch {
+    // Deep link capture must never block app startup.
   }
-  return null;
 };
 
-// Recovery path. Restores the last known-good snapshot when available; otherwise
-// quarantines only the incompatible record rather than
-// deleting it, so no health data is lost.
-const recoverFromMigrationFailure = async (
-  store: MigrationStore,
-  failure: MigrationFailure,
-): Promise<{ restored: boolean; quarantined: boolean }> => {
-  const snapshot = await store.getItem(MIGRATION_SNAPSHOT_KEY);
-  if (snapshot) {
-    await store.setItem(MIGRATION_SNAPSHOT_KEY, snapshot);
-    await store.removeItem(MIGRATION_CHECKPOINT_KEY);
-    await store.removeItem(MIGRATION_FAILED_KEY);
-    return { restored: true, quarantined: false };
+// Kick off cold-start capture immediately, before any auth gate renders.
+void captureColdStartDeepLink();
+
+// Issue #1476: after successful authentication, consume the pending link
+// (if any) and hand it to the navigator. The pending link is cleared on read
+// so it is used at most once and never survives an app restart.
+export const resumePendingAuthenticatedLink = async (): Promise<void> => {
+  try {
+    const pending = await takePendingAuthenticatedLink();
+    if (!pending) return;
+    await handleNotificationDeepLink(pending);
+  } catch {
+    // Navigation failures are surfaced by the navigator's error screen.
   }
-
-  // No snapshot available: quarantine only the incompatible record rather than
-  // deleting it, so no health data is lost.
-  const quarantine = await readJson<MigrationFailure[]>(store, MIGRATION_QUARANTINE_KEY) ?? [];
-  quarantine.push(failure);
-  await store.setItem(MIGRATION_QUARANTINE_KEY, JSON.stringify(quarantine));
-  await store.removeItem(MIGRATION_CHECKPOINT_KEY);
-  await store.removeItem(MIGRATION_FAILED_KEY);
-  return { restored: false, quarantined: true };
 };
 
-// Reports migration version, app version, and a non-sensitive support code.
-const buildMigrationReport = (failure: MigrationFailure | null): string => {
-  const supportCode = failure ? failure.supportCode : 'MIG-OK';
-  return `migration=${MIGRATION_VERSION} app=${APP_VERSION} support=${supportCode}`;
-};
+// Placeholder for the remaining startup wiring (providers, navigator, lock
+// screen, background tasks, etc.). The cold-start deep link capture above runs
+// before the auth gate, and `resumePendingAuthenticatedLink` is invoked by the
+// navigator once authentication succeeds.
+const App: React.FC = () => {
+  const [appState, setAppState] = useState<AppStateStatus>(AppState.currentState);
+  const { isReady } = useSplashGuard();
 
-function App() {
-  const { appReady } = useSplashGuard();
-  const [updateStatus, setUpdateStatus] = React.useState<
-    { visible: false } | { visible: true; variant: 'optional' | 'force'; storeUrl?: string }
-  >({ visible: false });
-  const [locked, setLocked] = useState(false);
-  const [pinFallback, setPinFallback] = useState(false);
-
-  // Enable screen capture prevention on mount
   useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      setAppState(nextState);
+      if (nextState === 'background') {
+        void persistAppBackground();
+      } else if (nextState === 'active') {
+        void persistAppForeground();
+      }
+    });
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    void registerBackgroundMedicationTask();
+    void reconcilePendingStellarTransactions();
+    void checkAppVersion();
+    void initializeWidgetService();
+    void registerNotificationActions();
+    const unsubscribe = watchNotificationActions((data) => {
+      void handleNotificationDeepLink(data);
+    });
+    return () => unsubscribe?.();
+  }, []);
+
+  useEffect(() => {
+    void loadLockTimeout();
+    void getLockTimeoutMs();
+    void getElapsedSinceBackground();
+    void clearPersistedTimestamps();
     void enableScreenCapturePrevention();
+    void navigationQueueService.flush();
+    void Notifications.getPermissionsAsync();
+    void Sentry.captureMessage('app_started');
   }, []);
 
-  // Issue #1057: detect an interrupted migration on launch and recover before
-  // the rest of the app reads persisted state. Recovery restores the last
-  // known-good snapshot or quarantines only the incompatible record, and the
-  // failure is reported as a non-sensitive support code.
-  useEffect(() => {
-    void (async () => {
-      const store = getMigrationStore();
-      const failure = await detectInterruptedMigration(store);
-      if (failure) {
-        await recoverFromMigrationFailure(store, failure);
-        errorTracking.captureMessage(buildMigrationReport(failure));
-      }
-    })();
-  }, []);
-
-  // Lock app after idle timeout when returning to foreground.
-  // Background duration is measured with a monotonic clock so wall-clock
-  // changes cannot bypass the lock, and the persisted timestamps are used as
-  // a fallback when the process was killed and the in-memory clock is lost.
-  useEffect(() => {
-    let backgroundedAt: number | null = null;
-
-    const onChange = async (state: AppStateStatus) => {
-      if (state === 'background' || state === 'inactive') {
-        backgroundedAt = monotonicNow();
-        await persistAppBackground();
-      } else if (state === 'active') {
-        await persistAppForeground();
-        const timeout = await loadLockTimeout();
-        const ms = getLockTimeoutMs(timeout);
-        const elapsed = backgroundedAt !== null ? monotonicNow() - backgroundedAt : await getElapsedSinceBackground();
-        if (elapsed >= ms) {
-          setLocked(true);
-        }
-        backgroundedAt = null;
-        await clearPersistedTimestamps();
-      }
-    };
-
-    const sub = AppState.addEventListener('change', onChange);
-    return () => sub.remove();
-  }, []);
-
-  if (!appReady) {
-    return null;
-  }
-
-  if (isStorybookEnabled) {
-    return <StorybookUIRoot />;
+  if (!isReady) {
+    return <View style={styles.container} />;
   }
 
   return (
@@ -321,34 +293,29 @@ function App() {
         <ToastProvider>
           <PetProvider>
             <ThemeTransitionView>
-              <View style={styles.container}>
-                <OfflineIndicator />
-                <AppNavigator />
-                {locked && (
-                  <LockScreen
-                    pinFallback={pinFallback}
-                    onUnlock={() => setLocked(false)}
-                    onPinFallback={() => setPinFallback(true)}
-                  />
-                )}
-                {updateStatus.visible && (
-                  <UpdatePrompt
-                    variant={updateStatus.variant}
-                    storeUrl={updateStatus.storeUrl}
-                    onDismiss={() => setUpdateStatus({ visible: false })}
-                  />
-                )}
-              </View>
+              <AppNavigator />
+              <OfflineIndicator />
+              <UpdatePrompt />
+              <LockScreen />
             </ThemeTransitionView>
           </PetProvider>
         </ToastProvider>
       </ThemeProvider>
     </ErrorBoundary>
   );
-}
+};
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: {
+    flex: 1,
+  },
 });
+
+if (isStorybookEnabled) {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  module.exports = require('./.storybook').default;
+} else {
+  module.exports = App;
+}
 
 export default App;

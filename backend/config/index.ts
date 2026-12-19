@@ -98,6 +98,31 @@ const SUPPORT_BUNDLE_REDACTION: SupportBundleRedactionPolicy = {
   redactionPlaceholder: '[REDACTED]',
 };
 
+// Resumable attachment upload policy (#1478)
+// Large medical document uploads (X-ray, ultrasound) use a chunked protocol
+// with server-side chunk tracking so interrupted uploads resume from the last
+// successfully received chunk instead of restarting at byte 0.
+type AttachmentUploadResumePolicy = {
+  // Size of each upload chunk in bytes.
+  chunkSizeBytes: number;
+  // Maximum attachment size accepted for resumable uploads (bytes).
+  maxFileSizeBytes: number;
+  // Abandoned uploads older than this are cleaned up server-side.
+  abandonedUploadTtlMs: number;
+  // Interval between automatic resume attempts after connectivity returns.
+  resumeRetryIntervalMs: number;
+  // Maximum number of automatic resume attempts before surfacing an error.
+  maxResumeAttempts: number;
+};
+
+const ATTACHMENT_UPLOAD_RESUME: AttachmentUploadResumePolicy = {
+  chunkSizeBytes: Number(process.env.UPLOAD_CHUNK_SIZE_BYTES) || 5 * 1024 * 1024, // 5 MB
+  maxFileSizeBytes: Number(process.env.UPLOAD_MAX_FILE_SIZE_BYTES) || 100 * 1024 * 1024, // 100 MB
+  abandonedUploadTtlMs: Number(process.env.UPLOAD_ABANDONED_TTL_MS) || 24 * 60 * 60 * 1000, // 24 hours
+  resumeRetryIntervalMs: Number(process.env.UPLOAD_RESUME_RETRY_INTERVAL_MS) || 5000,
+  maxResumeAttempts: Number(process.env.UPLOAD_MAX_RESUME_ATTEMPTS) || 5,
+};
+
 // Typed config object
 const config = {
   env: ENV,
@@ -137,8 +162,14 @@ const config = {
   calendarSync: CALENDAR_SYNC,
 
   supportBundle: SUPPORT_BUNDLE_REDACTION,
+
+  attachmentUploadResume: ATTACHMENT_UPLOAD_RESUME,
 } as const;
 
 export type AppConfig = typeof config;
-export type { CalendarSyncConflictPolicy, SupportBundleRedactionPolicy };
+export type {
+  CalendarSyncConflictPolicy,
+  SupportBundleRedactionPolicy,
+  AttachmentUploadResumePolicy,
+};
 export default config;

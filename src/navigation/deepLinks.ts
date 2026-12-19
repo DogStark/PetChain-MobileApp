@@ -102,3 +102,19 @@ export function takePendingAuthenticatedLink(): ParsedDeepLink | null {
   return pending;
 }
 
+/**
+ * Issue #1476: Cold-start deep links that arrive before authentication are
+ * stored in memory only (never persisted), so they are consumed exactly once
+ * after login and are discarded on app restart.
+ */
+export function storePendingAuthenticatedLink(link: ParsedDeepLink): void {
+  pendingAuthenticatedLink = link;
+}
+
+export function clearPendingAuthenticatedLink(): void {
+  pendingAuthenticatedLink = null;
+}
+
+export function hasPendingAuthenticatedLink(): boolean {
+  return pendingAuthenticatedLink !== null;
+}
