@@ -15,7 +15,7 @@ import {
 import { useTranslation } from 'react-i18next';
 
 import MedicalRecordAttachments from '../components/MedicalRecordAttachments';
-import { requireBiometric, verifyPin } from '../services/authService';
+import { useReAuthGate } from '../hooks/useReAuthGate';
 import {
   getMedicalRecords,
   searchMedicalRecords,
@@ -53,12 +53,12 @@ interface Props {
   onBack: () => void;
 }
 
-type AuthGateState = 'checking' | 'authenticated' | 'pin_required' | 'failed';
-
 // ─── Component ────────────────────────────────────────────────────────────────
 
 const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) => {
-  const [authState, setAuthState] = useState<AuthGateState>('checking');
+  const reAuth = useReAuthGate('MedicalRecordViewer', {
+    promptMessage: 'Authenticate to view medical records',
+  });
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
 
@@ -91,57 +91,24 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
       | 'pending',
   });
 
-  // ─── Biometric auth gate ────────────────────────────────────────────────
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const checkAuth = async () => {
-      try {
-        const result = await requireBiometric();
-        if (cancelled) return;
-
-        if (result === 'authenticated') {
-          setAuthState('authenticated');
-        } else {
-          // Biometric failed or unavailable — PIN fallback
-          setAuthState('pin_required');
-        }
-      } catch {
-        if (!cancelled) {
-          setAuthState('failed');
-        }
-      }
-    };
-
-    void checkAuth();
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  // ─── Biometric / PIN re-auth gate ───────────────────────────────────────
+  // Re-auth required on mount and after idle window (handled by useReAuthGate).
 
   const handlePinSubmit = useCallback(async () => {
     if (!pinInput.trim()) {
       setPinError('Please enter your PIN.');
       return;
     }
-
-    try {
-      const valid = await verifyPin(pinInput.trim());
-      if (valid) {
-        await sessionMonitoringService.setLastBiometricCheck();
-        setAuthState('authenticated');
-        setPinInput('');
-        setPinError('');
-      } else {
-        setPinError('Incorrect PIN. Please try again.');
-        setPinInput('');
-      }
-    } catch {
-      setPinError('Failed to verify PIN. Please try again.');
+    const ok = await reAuth.submitPin(pinInput.trim());
+    if (ok) {
+      await sessionMonitoringService.setLastBiometricCheck();
+      setPinInput('');
+      setPinError('');
+    } else {
+      setPinError('Incorrect PIN. Please try again.');
+      setPinInput('');
     }
-  }, [pinInput]);
+  }, [pinInput, reAuth]);
 
   const handleAuthCancel = useCallback(() => {
     Alert.alert(
@@ -313,7 +280,7 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
   // ─── Render ───────────────────────────────────────────────────────────────
 
   // ── Auth gate: show authentication screen until verified ──
-  if (authState === 'checking') {
+  if (reAuth.status === 'checking' || reAuth.status === 'prompting') {
     return (
       <View style={styles.container}>
         <View style={styles.authGateContainer}>
@@ -324,23 +291,26 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
     );
   }
 
-  if (authState === 'failed') {
+  if (reAuth.status === 'locked') {
     return (
       <View style={styles.container}>
         <View style={styles.authGateContainer}>
           <Text style={styles.authGateTitle}>Authentication Required</Text>
           <Text style={styles.authGateDescription}>
-            You must authenticate to view medical records.
+            {reAuth.error ?? 'You must authenticate to view medical records.'}
           </Text>
-          <TouchableOpacity style={styles.authGateButton} onPress={onBack}>
-            <Text style={styles.authGateButtonText}>Go Back</Text>
+          <TouchableOpacity style={styles.authGateButton} onPress={reAuth.retryBiometric}>
+            <Text style={styles.authGateButtonText}>Try Again</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.authGateCancelButton} onPress={handleAuthCancel}>
+            <Text style={styles.authGateCancelText}>Cancel</Text>
           </TouchableOpacity>
         </View>
       </View>
     );
   }
 
-  if (authState === 'pin_required') {
+  if (reAuth.status === 'pin') {
     return (
       <View style={styles.container}>
         <View style={styles.authGateContainer}>
@@ -363,7 +333,9 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
             accessibilityLabel="PIN input"
             onSubmitEditing={handlePinSubmit}
           />
-          {pinError ? <Text style={styles.pinErrorText}>{pinError}</Text> : null}
+          {(pinError || reAuth.error) ? (
+            <Text style={styles.pinErrorText}>{pinError || reAuth.error}</Text>
+          ) : null}
           <TouchableOpacity style={styles.authGateButton} onPress={handlePinSubmit}>
             <Text style={styles.authGateButtonText}>Submit PIN</Text>
           </TouchableOpacity>

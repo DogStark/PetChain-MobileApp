@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Platform,
   Pressable,
@@ -13,6 +14,7 @@ import {
 import Clipboard from '@react-native-clipboard/clipboard';
 
 import { useWallet } from '../hooks/useWallet';
+import { useReAuthGate } from '../hooks/useReAuthGate';
 import { shortenAddress } from '../utils/format';
 import {
   ACTIVITY_TYPES,
@@ -52,6 +54,9 @@ interface CopyTarget {
 }
 
 const WalletScreen: React.FC = () => {
+  const reAuth = useReAuthGate('WalletScreen', {
+    promptMessage: 'Authenticate to view wallet details',
+  });
   const { wallet, records } = useWallet();
   const [lastCopied, setLastCopied] = useState<string | null>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -206,6 +211,40 @@ const WalletScreen: React.FC = () => {
     },
     [copyWithTimeout],
   );
+
+  if (!reAuth.isUnlocked) {
+    return (
+      <View style={styles.gateContainer} testID="wallet-reauth-gate">
+        <Text style={styles.heading}>Wallet</Text>
+        <Text style={styles.gateTitle}>Authentication required</Text>
+        <Text style={styles.gateText}>Confirm your identity to view wallet details.</Text>
+        {(reAuth.status === 'checking' || reAuth.status === 'prompting') && <ActivityIndicator />}
+        {reAuth.status === 'locked' && (
+          <Pressable style={styles.copyButton} onPress={reAuth.retryBiometric}>
+            <Text style={styles.copyButtonText}>Try again</Text>
+          </Pressable>
+        )}
+        {reAuth.status === 'pin' && (
+          <View style={{ width: '100%' }}>
+            <TextInput
+              style={styles.input}
+              value={reAuth.pin}
+              onChangeText={reAuth.setPin}
+              secureTextEntry
+              keyboardType="number-pad"
+              placeholder="Enter PIN"
+              testID="wallet-pin-input"
+            />
+            {reAuth.error ? <Text style={styles.error}>{reAuth.error}</Text> : null}
+            <Pressable style={styles.copyButton} onPress={() => void reAuth.submitPin()}>
+              <Text style={styles.copyButtonText}>Unlock</Text>
+            </Pressable>
+          </View>
+        )}
+        {reAuth.error && reAuth.status !== 'pin' ? <Text style={styles.error}>{reAuth.error}</Text> : null}
+      </View>
+    );
+  }
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
@@ -432,6 +471,22 @@ const styles = StyleSheet.create({
   error: {
     color: '#c62828',
     marginBottom: 8,
+  },
+  gateContainer: {
+    flex: 1,
+    padding: 20,
+    justifyContent: 'center',
+    backgroundColor: '#F9FAFB',
+  },
+  gateTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    marginBottom: 8,
+    color: '#111827',
+  },
+  gateText: {
+    color: '#4B5563',
+    marginBottom: 16,
   },
 });
 

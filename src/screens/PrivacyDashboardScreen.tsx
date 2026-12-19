@@ -11,6 +11,7 @@ import {
   StyleSheet,
   Switch,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -34,6 +35,7 @@ import { exportLocalAuditCsv, recordLocalAuditEvent } from '../services/localAud
 import { openSettingsSafely } from '../services/permissionService';
 import { syncService } from '../services/syncService';
 import { checkPermission, PermissionType, type PermissionStatus } from '../utils/permissions';
+import { useReAuthGate } from '../hooks/useReAuthGate';
 
 interface ConsentState {
   necessary: boolean;
@@ -139,6 +141,9 @@ async function collectDiagnosticSnapshot(): Promise<DiagnosticSnapshot> {
 }
 
 const PrivacyDashboardScreen: React.FC<Props> = ({ onDeleteAccount, onManageSessions, onViewDeletionStatus }) => {
+  const reAuth = useReAuthGate('PrivacyDashboard', {
+    promptMessage: 'Authenticate to view privacy and security settings',
+  });
   const [consents, setConsents] = useState<ConsentState>({
     necessary: true,
     functional: false,
@@ -411,6 +416,44 @@ const PrivacyDashboardScreen: React.FC<Props> = ({ onDeleteAccount, onManageSess
     }
   }, [onDeleteAccount]);
 
+  if (!reAuth.isUnlocked) {
+    return (
+      <View style={styles.gateContainer} testID="privacy-reauth-gate">
+        <Text style={styles.title}>Privacy Dashboard</Text>
+        <Text style={styles.subtitle}>Confirm your identity to continue.</Text>
+        {(reAuth.status === 'checking' || reAuth.status === 'prompting') && (
+          <ActivityIndicator size="large" color="#4299e1" />
+        )}
+        {reAuth.status === 'locked' && (
+          <>
+            {reAuth.error ? <Text style={styles.errorText}>{reAuth.error}</Text> : null}
+            <TouchableOpacity style={styles.exportButton} onPress={reAuth.retryBiometric}>
+              <Text style={styles.exportButtonText}>Try again</Text>
+            </TouchableOpacity>
+          </>
+        )}
+        {reAuth.status === 'pin' && (
+          <View>
+            <Text style={styles.sectionDescription}>Enter your PIN to unlock this screen.</Text>
+            <TextInput
+              style={styles.pinInput}
+              value={reAuth.pin}
+              onChangeText={reAuth.setPin}
+              secureTextEntry
+              keyboardType="number-pad"
+              placeholder="PIN"
+              testID="privacy-pin-input"
+            />
+            {reAuth.error ? <Text style={styles.errorText}>{reAuth.error}</Text> : null}
+            <TouchableOpacity style={styles.exportButton} onPress={() => void reAuth.submitPin()}>
+              <Text style={styles.exportButtonText}>Unlock</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+      </View>
+    );
+  }
+
   if (loading) {
     return <ActivityIndicator style={styles.loader} size="large" color="#4299e1" />;
   }
@@ -658,6 +701,17 @@ const styles = StyleSheet.create({
   btnDanger: { backgroundColor: '#e53e3e' },
   btnText: { color: '#fff', fontWeight: '600', fontSize: 15 },
   btnTextSecondary: { color: '#2d3748', fontWeight: '600', fontSize: 15 },
+  gateContainer: { flex: 1, padding: 24, justifyContent: 'center', backgroundColor: '#f7fafc' },
+  pinInput: {
+    borderWidth: 1,
+    borderColor: '#cbd5e0',
+    borderRadius: 8,
+    padding: 12,
+    marginTop: 8,
+    marginBottom: 8,
+    backgroundColor: '#fff',
+  },
+  errorText: { color: '#e53e3e', marginTop: 8 },
 });
 
 export default PrivacyDashboardScreen;
