@@ -165,3 +165,99 @@ export async function clearDraft(petId: string, vetId: string): Promise<void> {
 export async function logConflictResolution(log: ConflictResolutionLog): Promise<void> {
   await api.post(`/notes/${log.noteId}/conflict-resolutions`, log);
 }
+
+// ─── Symptom observation journal (#1290) ─────────────────────────────────────
+
+export interface SymptomJournalEntry {
+  id: string;
+  petId: string;
+  appointmentId?: string;
+  observedAt: string; // ISO
+  severity: 1 | 2 | 3 | 4 | 5;
+  symptomTags: string[];
+  notes: string;
+  photoUris: string[];
+  createdAt: string;
+}
+
+export interface SymptomJournalInput {
+  petId: string;
+  appointmentId?: string;
+  observedAt?: string;
+  severity: number;
+  symptomTags: string[];
+  notes: string;
+  photoUris?: string[];
+}
+
+const symptomJournalStore: SymptomJournalEntry[] = [];
+
+function normalizeSeverity(value: number): 1 | 2 | 3 | 4 | 5 {
+  const n = Math.round(value);
+  if (n <= 1) return 1;
+  if (n >= 5) return 5;
+  return n as 2 | 3 | 4;
+}
+
+export async function createSymptomJournalEntry(
+  input: SymptomJournalInput,
+): Promise<SymptomJournalEntry> {
+  const entry: SymptomJournalEntry = {
+    id: `symptom-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    petId: input.petId,
+    appointmentId: input.appointmentId?.trim() || undefined,
+    observedAt: input.observedAt ?? new Date().toISOString(),
+    severity: normalizeSeverity(input.severity),
+    symptomTags: input.symptomTags.map((t) => t.trim()).filter(Boolean),
+    notes: input.notes.trim(),
+    photoUris: (input.photoUris ?? []).map((u) => u.trim()).filter(Boolean),
+    createdAt: new Date().toISOString(),
+  };
+
+  try {
+    const response = await api.post<{ data: SymptomJournalEntry }>('/symptom-journal', entry);
+    const saved = response.data?.data ?? entry;
+    symptomJournalStore.unshift(saved);
+    return saved;
+  } catch {
+    // Local fallback keeps the journal usable offline.
+    symptomJournalStore.unshift(entry);
+    return entry;
+  }
+}
+
+export async function getSymptomJournalEntries(petId: string): Promise<SymptomJournalEntry[]> {
+  try {
+    const response = await api.get<{ data: SymptomJournalEntry[] }>(`/symptom-journal`, {
+      params: { petId },
+    });
+    const rows = response.data?.data;
+    if (Array.isArray(rows)) return rows;
+  } catch {
+    // Fall back to local session entries.
+  }
+  return symptomJournalStore
+    .filter((e) => e.petId === petId)
+    .sort((a, b) => new Date(b.observedAt).getTime() - new Date(a.observedAt).getTime());
+}
+
+export function getSymptomTrendIndicator(
+  entries: SymptomJournalEntry[],
+): 'improving' | 'worsening' | 'stable' | 'insufficient_data' {
+  if (entries.length < 2) return 'insufficient_data';
+  const [latest, previous] = [...entries].sort(
+    (a, b) => new Date(b.observedAt).getTime() - new Date(a.observedAt).getTime(),
+  );
+  if (latest.severity < previous.severity) return 'improving';
+  if (latest.severity > previous.severity) return 'worsening';
+  return 'stable';
+}
+
+/** Include symptom journal data in medical record exports. */
+export async function getSymptomJournalForExport(petId: string): Promise<{
+  entries: SymptomJournalEntry[];
+  trend: ReturnType<typeof getSymptomTrendIndicator>;
+}> {
+  const entries = await getSymptomJournalEntries(petId);
+  return { entries, trend: getSymptomTrendIndicator(entries) };
+}

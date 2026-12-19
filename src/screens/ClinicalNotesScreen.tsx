@@ -13,10 +13,14 @@ import {
 import {
   clearDraft,
   createNote,
+  createSymptomJournalEntry,
+  getSymptomJournalEntries,
+  getSymptomTrendIndicator,
   loadDraft,
   saveDraftLocally,
   type ClinicalNoteAccessControl,
   type ClinicalNoteAttachment,
+  type SymptomJournalEntry,
 } from '../services/noteService';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -80,6 +84,15 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const isDirtyRef = useRef(false);
   const autoSaveTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Symptom observation journal (#1290)
+  const [symptomNotes, setSymptomNotes] = useState('');
+  const [symptomTagsInput, setSymptomTagsInput] = useState('');
+  const [symptomSeverity, setSymptomSeverity] = useState<1 | 2 | 3 | 4 | 5>(3);
+  const [symptomPhotoInput, setSymptomPhotoInput] = useState('');
+  const [symptomAppointmentId, setSymptomAppointmentId] = useState('');
+  const [journalEntries, setJournalEntries] = useState<SymptomJournalEntry[]>([]);
+  const [journalLoading, setJournalLoading] = useState(false);
 
   // ─── Hydrate draft on mount ──────────────────────────────────────────────
   useEffect(() => {
@@ -221,6 +234,58 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
     isDirtyRef.current = false;
     setSaveStatus('idle');
   };
+
+  const loadJournal = useCallback(async () => {
+    const pid = petId.trim();
+    if (!pid) return;
+    setJournalLoading(true);
+    try {
+      const entries = await getSymptomJournalEntries(pid);
+      setJournalEntries(entries);
+    } finally {
+      setJournalLoading(false);
+    }
+  }, [petId]);
+
+  useEffect(() => {
+    void loadJournal();
+  }, [loadJournal]);
+
+  const handleAddSymptomEntry = async () => {
+    const pid = petId.trim();
+    if (!pid) {
+      Alert.alert('Validation', 'Pet ID is required to log a symptom observation.');
+      return;
+    }
+    if (!symptomNotes.trim() && !symptomTagsInput.trim()) {
+      Alert.alert('Validation', 'Add symptom notes or at least one tag.');
+      return;
+    }
+    const tags = symptomTagsInput
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const photoUris = symptomPhotoInput
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    await createSymptomJournalEntry({
+      petId: pid,
+      appointmentId: symptomAppointmentId.trim() || undefined,
+      severity: symptomSeverity,
+      symptomTags: tags,
+      notes: symptomNotes,
+      photoUris,
+    });
+    setSymptomNotes('');
+    setSymptomTagsInput('');
+    setSymptomPhotoInput('');
+    setSymptomAppointmentId('');
+    setSymptomSeverity(3);
+    await loadJournal();
+  };
+
+  const symptomTrend = getSymptomTrendIndicator(journalEntries);
 
   // ─── Submit ──────────────────────────────────────────────────────────────
   const handleSubmit = async () => {
@@ -492,6 +557,100 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
             </Text>
           </TouchableOpacity>
         </View>
+
+        {/* Symptom Observation Journal */}
+        <Text style={styles.sectionTitle}>Symptom Observation Journal</Text>
+        <Text style={styles.soapHint}>
+          Log daily observations to share with your vet. Trend: {symptomTrend.replace('_', ' ')}
+        </Text>
+
+        <Text style={styles.label}>Appointment ID (optional)</Text>
+        <TextInput
+          style={styles.input}
+          value={symptomAppointmentId}
+          placeholder="Link to appointment (optional)"
+          onChangeText={setSymptomAppointmentId}
+          autoCapitalize="none"
+          accessibilityLabel="Symptom appointment ID"
+        />
+
+        <Text style={styles.label}>Symptom tags (comma separated)</Text>
+        <TextInput
+          style={styles.input}
+          value={symptomTagsInput}
+          placeholder="limping, lethargy, appetite"
+          onChangeText={setSymptomTagsInput}
+          accessibilityLabel="Symptom tags"
+        />
+
+        <Text style={styles.label}>Severity (1-5)</Text>
+        <View style={styles.severityRow}>
+          {[1, 2, 3, 4, 5].map((level) => (
+            <TouchableOpacity
+              key={level}
+              style={[styles.severityButton, symptomSeverity === level && styles.severityButtonActive]}
+              onPress={() => setSymptomSeverity(level as 1 | 2 | 3 | 4 | 5)}
+              accessibilityRole="button"
+              accessibilityLabel={`Severity ${level}`}
+            >
+              <Text style={[styles.severityButtonText, symptomSeverity === level && styles.severityButtonTextActive]}>
+                {level}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        <Text style={styles.label}>Observation notes</Text>
+        <TextInput
+          style={[styles.input, styles.multiline]}
+          value={symptomNotes}
+          placeholder="Describe what you observed..."
+          onChangeText={setSymptomNotes}
+          multiline
+          textAlignVertical="top"
+          accessibilityLabel="Symptom observation notes"
+        />
+
+        <Text style={styles.label}>Photo references (optional, comma separated)</Text>
+        <TextInput
+          style={styles.input}
+          value={symptomPhotoInput}
+          placeholder="photo-uri-1, photo-uri-2"
+          onChangeText={setSymptomPhotoInput}
+          accessibilityLabel="Symptom photo references"
+        />
+
+        <TouchableOpacity
+          style={styles.addJournalButton}
+          onPress={() => void handleAddSymptomEntry()}
+          accessibilityRole="button"
+          accessibilityLabel="Add symptom journal entry"
+        >
+          <Text style={styles.addButtonText}>Add Journal Entry</Text>
+        </TouchableOpacity>
+
+        <Text style={styles.sectionTitle}>Symptom Timeline</Text>
+        {journalLoading ? <Text style={styles.soapHint}>Loading journal…</Text> : null}
+        {!journalLoading && journalEntries.length === 0 ? (
+          <Text style={styles.soapHint}>No symptom observations yet.</Text>
+        ) : null}
+        {journalEntries.map((entry) => (
+          <View key={entry.id} style={styles.journalCard}>
+            <Text style={styles.attachmentMeta}>
+              {new Date(entry.observedAt).toLocaleString()} • Severity {entry.severity}
+            </Text>
+            <Text style={styles.attachmentText}>
+              Tags: {entry.symptomTags.length ? entry.symptomTags.join(', ') : 'None'}
+            </Text>
+            {entry.notes ? <Text style={styles.attachmentText}>{entry.notes}</Text> : null}
+            {entry.appointmentId ? (
+              <Text style={styles.attachmentMeta}>Appointment: {entry.appointmentId}</Text>
+            ) : null}
+            {entry.photoUris.length > 0 ? (
+              <Text style={styles.attachmentMeta}>Photos: {entry.photoUris.join(', ')}</Text>
+            ) : null}
+          </View>
+        ))}
       </ScrollView>
     </View>
   );
@@ -586,6 +745,35 @@ const styles = StyleSheet.create({
   },
   submitButtonDisabled: { backgroundColor: '#a5b4fc' },
   submitButtonText: { color: '#fff', fontWeight: '700', fontSize: 16 },
+  severityRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  severityButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#d1d5db',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#fff',
+  },
+  severityButtonActive: { backgroundColor: '#1f65ff', borderColor: '#1f65ff' },
+  severityButtonText: { color: '#374151', fontWeight: '600' },
+  severityButtonTextActive: { color: '#fff' },
+  addJournalButton: {
+    paddingVertical: 12,
+    borderRadius: 10,
+    backgroundColor: '#1f65ff',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  journalCard: {
+    marginBottom: 10,
+    backgroundColor: '#f8fafc',
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+  },
 });
 
 export default ClinicalNotesScreen;
