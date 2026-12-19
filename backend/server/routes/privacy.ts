@@ -44,7 +44,7 @@ router.post('/export', (req: AuthenticatedRequest, res) => {
         status: request.status,
         requestedAt: request.requestedAt,
         message:
-          'Export request queued. You will receive an email with a download link when ready (expires in 48 hours).',
+          'Export request queued. You will receive a notification when your download is ready (link expires in 24 hours).',
       },
       'Export request created',
     ),
