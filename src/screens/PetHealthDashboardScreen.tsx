@@ -35,6 +35,7 @@ interface Props {
   petName: string;
   onBack: () => void;
   onOpenMetrics: () => void;
+  onOpenThresholds?: () => void;
 }
 
 interface DashboardData {
@@ -145,7 +146,7 @@ const EmptyState = React.memo(function EmptyState({ message }: { message: string
 
 // ─── Main Screen ─────────────────────────────────────────────────────────────
 
-const PetHealthDashboardScreen: React.FC<Props> = ({ petId, petName, onBack, onOpenMetrics }) => {
+const PetHealthDashboardScreen: React.FC<Props> = ({ petId, petName, onBack, onOpenMetrics, onOpenThresholds }) => {
   useSecureScreen();
 
   const [data, setData] = useState<DashboardData>({
@@ -293,14 +294,26 @@ const PetHealthDashboardScreen: React.FC<Props> = ({ petId, petName, onBack, onO
         <Text style={styles.headerTitle} numberOfLines={1}>
           {petName} · Dashboard
         </Text>
-        <TouchableOpacity
-          onPress={onOpenMetrics}
-          style={styles.metricsBtn}
-          accessibilityRole="button"
-          accessibilityLabel="Open health metrics"
-        >
-          <Text style={styles.metricsBtnText}>Metrics</Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <TouchableOpacity
+            onPress={onOpenMetrics}
+            style={styles.metricsBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Open health metrics"
+          >
+            <Text style={styles.metricsBtnText}>Metrics</Text>
+          </TouchableOpacity>
+          {onOpenThresholds ? (
+            <TouchableOpacity
+              onPress={onOpenThresholds}
+              style={styles.metricsBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Configure health thresholds"
+            >
+              <Text style={styles.metricsBtnText}>Thresholds</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
       </View>
 
       <ScrollView
