@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion */
 import express from 'express';
 
+import { getRedisClient, isRedisReady, REDIS_KEY_PREFIX } from '../../config/redis';
 import { logAuditTrail } from '../../middleware/auditLogger';
 import { authenticateJWT, type AuthenticatedRequest } from '../../middleware/auth';
 import { AppointmentStatus, AppointmentType } from '../../models/Appointment';
@@ -10,6 +11,53 @@ import { ok, sendError } from '../response';
 import { store, type StoredAppointment } from '../store';
 
 const router = express.Router();
+
+const IDEMPOTENCY_TTL_SECONDS = 60 * 60 * 24; // 24h
+const inMemoryIdempotency = new Map<string, { response: unknown; expiresAt: number }>();
+
+function getIdempotencyKey(req: express.Request): string | null {
+  const raw = req.header('Idempotency-Key') ?? req.header('idempotency-key');
+  if (!raw) return null;
+  const key = raw.trim();
+  return key.length > 0 ? key : null;
+}
+
+async function getCachedAppointmentResponse(key: string): Promise<any | null> {
+  const now = Date.now();
+  const local = inMemoryIdempotency.get(key);
+  if (local && local.expiresAt > now) return local.response;
+  if (local) inMemoryIdempotency.delete(key);
+
+  try {
+    const redis = getRedisClient();
+    if (!isRedisReady()) return null;
+    const cached = await redis.get(`${REDIS_KEY_PREFIX}idempotency:appointments:${key}`);
+    return cached ? JSON.parse(cached) : null;
+  } catch (err) {
+    logger.warn('appointment_idempotency_read_failed', { error: (err as Error).message });
+    return null;
+  }
+}
+
+async function storeAppointmentResponse(key: string, response: unknown): Promise<void> {
+  inMemoryIdempotency.set(key, {
+    response,
+    expiresAt: Date.now() + IDEMPOTENCY_TTL_SECONDS * 1000,
+  });
+  try {
+    const redis = getRedisClient();
+    if (!isRedisReady()) return;
+    await redis.set(
+      `${REDIS_KEY_PREFIX}idempotency:appointments:${key}`,
+      JSON.stringify(response),
+      'EX',
+      IDEMPOTENCY_TTL_SECONDS,
+      'NX',
+    );
+  } catch (err) {
+    logger.warn('appointment_idempotency_write_failed', { error: (err as Error).message });
+  }
+}
 
 // ─── Per-vet booking lock (prevents double-booking under concurrent requests) ──
 const vetLocks = new Map<string, Promise<void>>();
@@ -156,6 +204,15 @@ router.get('/:id', (req: AuthenticatedRequest, res) => {
 
 router.post('/', async (req: AuthenticatedRequest, res) => {
   const body = req.body as Partial<StoredAppointment>;
+  const idempotencyKey = getIdempotencyKey(req);
+
+  if (idempotencyKey) {
+    const cached = await getCachedAppointmentResponse(idempotencyKey);
+    if (cached) {
+      logger.info('appointment_create_idempotent_replay', { idempotencyKey });
+      return res.status(200).json(cached);
+    }
+  }
 
   if (!body.petId?.trim() || !body.vetId?.trim() || !body.date?.trim() || !body.time?.trim()) {
     return sendError(res, 400, 'VALIDATION_ERROR', 'petId, vetId, date, and time are required');
@@ -230,7 +287,11 @@ router.post('/', async (req: AuthenticatedRequest, res) => {
       vetId: row.vetId,
       petId: row.petId,
     });
-    return res.status(201).json(toResponse(row));
+    const responseBody = toResponse(row);
+    if (idempotencyKey) {
+      await storeAppointmentResponse(idempotencyKey, responseBody);
+    }
+    return res.status(201).json(responseBody);
   } catch (err) {
     logger.error('appointment_create_error', { error: (err as Error).message });
     return sendError(res, 500, 'INTERNAL_ERROR', 'Failed to create appointment');
