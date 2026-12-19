@@ -14,6 +14,8 @@ import {
 } from 'react-native';
 
 import PermissionRationaleModal from '../components/PermissionRationaleModal';
+import { CURRENT_NOTIFICATION_CHANNELS } from '../notifications/channelRegistry';
+import { migrateNotificationChannels } from '../notifications/channelMigration';
 import {
   getPreferences,
   savePreferences,
@@ -41,6 +43,9 @@ const NotificationPreferencesScreen: React.FC<Props> = ({
 
   useEffect(() => {
     void (async () => {
+      // Enforce channel retirement/migration policy on upgrade (Android no-ops elsewhere).
+      await migrateNotificationChannels().catch(() => {});
+
       const [loaded, petList] = await Promise.all([
         getPreferences(),
         petService.getAllPets().catch(() => [] as Pet[]),
@@ -280,6 +285,26 @@ const NotificationPreferencesScreen: React.FC<Props> = ({
           />
         </View>
 
+        {/* ── Android Channels (current only) ── */}
+        <SectionHeader title="Notification Channels" />
+        <View style={styles.card}>
+          {CURRENT_NOTIFICATION_CHANNELS.map((channel, index) => (
+            <React.Fragment key={channel.id}>
+              {index > 0 ? <View style={styles.sep} /> : null}
+              <View style={styles.channelRow}>
+                <View style={styles.channelInfo}>
+                  <Text style={styles.rowLabel}>{channel.name}</Text>
+                  <Text style={styles.channelDescription}>{channel.description}</Text>
+                </View>
+                <Text style={styles.channelVersion}>v{channel.version}</Text>
+              </View>
+            </React.Fragment>
+          ))}
+          <Text style={styles.hint}>
+            Deprecated channels are removed automatically during app upgrades.
+          </Text>
+        </View>
+
         {/* ── Quiet Hours ── */}
         <SectionHeader title="Quiet Hours" />
         <View style={styles.card}>
@@ -447,6 +472,15 @@ const styles = StyleSheet.create({
     backgroundColor: '#fafafa',
   },
   hint: { fontSize: 12, color: '#aaa', paddingBottom: 6 },
+  channelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 8,
+  },
+  channelInfo: { flex: 1, paddingRight: 12 },
+  channelDescription: { fontSize: 12, color: '#666', marginTop: 2 },
+  channelVersion: { fontSize: 12, color: '#4CAF50', fontWeight: '600' },
   urgentNote: { fontSize: 12, color: '#d32f2f', paddingBottom: 10, fontWeight: '500' },
   successText: {
     color: '#4CAF50',

@@ -3,6 +3,7 @@ import messaging, { FirebaseMessagingTypes } from '@react-native-firebase/messag
 import notifee, { AndroidImportance } from '@notifee/react-native';
 import { apiClient } from './apiClient';
 import { storage } from './storage';
+import { CURRENT_NOTIFICATION_CHANNELS } from '../notifications/channelRegistry';
 
 const PUSH_TOKEN_KEY = 'push_token';
 const PUSH_TOKEN_OWNER_KEY = 'push_token_owner';
@@ -134,9 +135,11 @@ export function subscribeToTokenRefresh(owner: string): () => void {
 export async function displayNotification(
   message: FirebaseMessagingTypes.RemoteMessage,
 ): Promise<void> {
+  const defaultChannel = CURRENT_NOTIFICATION_CHANNELS.find((c) => c.id === 'general_v2')
+    ?? CURRENT_NOTIFICATION_CHANNELS[0];
   const channelId = await notifee.createChannel({
-    id: 'default',
-    name: 'Default',
+    id: defaultChannel.id,
+    name: defaultChannel.name,
     importance: AndroidImportance.HIGH,
   });
   await notifee.displayNotification({
