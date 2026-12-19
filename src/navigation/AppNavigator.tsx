@@ -13,7 +13,12 @@ import { ActivityIndicator, StatusBar, Text, TouchableOpacity, View } from 'reac
 import { useNavigationTheme } from '../theme';
 import type { RootStackParamList, MainTabParamList, PetStackParamList } from './types';
 import { DEEP_LINK_PREFIX } from './types';
-import { gateDeepLinkURL, parseDeepLink, takePendingAuthenticatedLink } from './deepLinks';
+import {
+  gateDeepLinkURL,
+  parseDeepLink,
+  takePendingAuthenticatedLink,
+  validateDeepLinkParams,
+} from './deepLinks';
 import AnalyticsConsentPrompt from '../components/AnalyticsConsentPrompt';
 import LazyScreen from '../components/LazyScreen';
 import { useNotificationBadge } from '../hooks/useNotificationBadge';
@@ -663,7 +668,19 @@ export const handleNotificationDeepLink = (data: Record<string, unknown>): void 
   }
 
   const deepLink = extractDeepLinkParams(data);
-  if (!deepLink) return;
+  if (!deepLink) {
+    console.warn('[deepLinks] Notification deep-link payload missing or invalid; using fallback screen.');
+    markNotificationAsProcessed(notificationId);
+    (navigationRef.current as any)?.navigate?.('InvalidLink');
+    return;
+  }
+
+  if (!validateDeepLinkParams(deepLink.route, deepLink.params)) {
+    console.warn('[deepLinks] Notification deep-link params invalid for route:', deepLink.route);
+    markNotificationAsProcessed(notificationId);
+    (navigationRef.current as any)?.navigate?.('InvalidLink');
+    return;
+  }
 
   // Mark this notification as processed before navigating
   markNotificationAsProcessed(notificationId);
@@ -677,7 +694,6 @@ export const handleNotificationDeepLink = (data: Record<string, unknown>): void 
 
   if (isMainScreen) {
     // We're in Main, navigate within tabs
-    const mainState = state?.routes?.[0]?.state;
     (nav as any)?.navigate?.('Main', {
       screen: deepLink.route,
       params: deepLink.params,
