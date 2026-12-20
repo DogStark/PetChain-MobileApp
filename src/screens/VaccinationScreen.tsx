@@ -23,9 +23,11 @@ import {
 } from '../services/pdfService';
 import {
   type VaccinationReminder,
+  getCertificateSharedFields,
   getVaccinationReminders,
   markVaccinationAdministered,
 } from '../services/vaccinationService';
+import VaccinationSharePreviewModal from '../components/VaccinationSharePreviewModal';
 import { formatLocalDate } from '../utils/dateLocale';
 import { useSecureScreen } from '../utils/secureScreen';
 
@@ -59,6 +61,10 @@ const VaccinationScreen: React.FC<VaccinationScreenProps> = ({ petId: initialPet
   const [detailItem, setDetailItem] = useState<VaccinationReminder | null>(null);
   const [rescheduleDate, setRescheduleDate] = useState('');
   const [rescheduling, setRescheduling] = useState(false);
+  const [sharePreview, setSharePreview] = useState<{
+    cert: { hash: string; filePath: string };
+    petInfo: PetCertificateInfo;
+  } | null>(null);
 
   const sortedReminders = useMemo(
     () => [...reminders].sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
@@ -212,7 +218,7 @@ const VaccinationScreen: React.FC<VaccinationScreenProps> = ({ petId: initialPet
         `Certificate ID: ${cert.hash}\n\nWould you like to share it?`,
         [
           { text: 'Cancel', style: 'cancel' },
-          { text: 'Share', onPress: () => void shareCertificate(cert.filePath) },
+          { text: 'Preview', onPress: () => setSharePreview({ cert, petInfo }) },
         ],
       );
     } catch (error) {
@@ -408,6 +414,20 @@ const VaccinationScreen: React.FC<VaccinationScreenProps> = ({ petId: initialPet
           </ScrollView>
         </View>
       </Modal>
+      {sharePreview ? (
+        <VaccinationSharePreviewModal
+          visible
+          certificateId={sharePreview.cert.hash}
+          fileName={sharePreview.cert.filePath.split('/').pop() ?? 'certificate.pdf'}
+          fields={getCertificateSharedFields(sharePreview.petInfo, reminders)}
+          onCancel={() => setSharePreview(null)}
+          onConfirm={() => {
+            const { filePath } = sharePreview.cert;
+            setSharePreview(null);
+            void shareCertificate(filePath);
+          }}
+        />
+      ) : null}
     </View>
   );
 };
