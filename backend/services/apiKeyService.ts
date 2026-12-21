@@ -168,6 +168,7 @@ export function listApiKeys(): ApiKeyPublic[] {
 }
 
 export function getApiKey(id: string): ApiKeyPublic | undefined {
+  processRotationExpiry();
   const key = store.apiKeys.get(id);
   return key ? toPublic(key) : undefined;
 }
@@ -234,6 +235,10 @@ export async function rotateApiKey(
   id: string,
   overlapMs = DEFAULT_ROTATION_OVERLAP_MS,
 ): Promise<ApiKeyCreateResult> {
+  if (!Number.isInteger(overlapMs) || overlapMs <= 0) {
+    throw new Error('INVALID_OVERLAP');
+  }
+
   const existing = store.apiKeys.get(id);
   if (!existing) {
     throw new Error('NOT_FOUND');

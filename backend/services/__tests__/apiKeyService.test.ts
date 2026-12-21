@@ -96,6 +96,23 @@ describe('apiKeyService', () => {
     it('uses default overlap period constant', () => {
       expect(DEFAULT_ROTATION_OVERLAP_MS).toBe(7 * 24 * 60 * 60 * 1000);
     });
+
+    it('rejects invalid overlap periods', async () => {
+      const created = await apiKeyService.createApiKey(
+        { name: 'Invalid overlap', scopes: ['pets:read'] },
+        'admin-1',
+      );
+
+      await expect(apiKeyService.rotateApiKey(created.key.id, 0)).rejects.toThrow(
+        'INVALID_OVERLAP',
+      );
+      await expect(apiKeyService.rotateApiKey(created.key.id, -1)).rejects.toThrow(
+        'INVALID_OVERLAP',
+      );
+      await expect(apiKeyService.rotateApiKey(created.key.id, 1.5)).rejects.toThrow(
+        'INVALID_OVERLAP',
+      );
+    });
   });
 
   describe('usage and rate limiting', () => {

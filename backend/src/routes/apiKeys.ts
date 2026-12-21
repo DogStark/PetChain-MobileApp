@@ -108,12 +108,26 @@ router.get('/:id/usage', (req, res) => {
 /** Rotate key — new secret with overlap period for the previous key. */
 router.post('/:id/rotate', async (req, res) => {
   const overlapMs =
-    typeof req.body?.overlapMs === 'number' && req.body.overlapMs > 0
+    req.body && Object.prototype.hasOwnProperty.call(req.body, 'overlapMs')
       ? req.body.overlapMs
-      : undefined;
+      : req.body?.overlap_ms;
+  if (
+    overlapMs !== undefined &&
+    (typeof overlapMs !== 'number' || !Number.isInteger(overlapMs) || overlapMs <= 0)
+  ) {
+    return sendError(
+      res,
+      400,
+      'VALIDATION_ERROR',
+      'overlapMs must be a positive integer number of milliseconds',
+    );
+  }
 
   try {
-    const result = await apiKeyService.rotateApiKey(req.params.id, overlapMs);
+    const result = await apiKeyService.rotateApiKey(
+      req.params.id,
+      overlapMs ?? undefined,
+    );
     return res.json(
       ok(result, 'API key rotated. Old key remains valid until the overlap period ends.'),
     );
@@ -124,6 +138,14 @@ router.post('/:id/rotate', async (req, res) => {
       }
       if (err.message === 'ALREADY_REVOKED') {
         return sendError(res, 400, 'ALREADY_REVOKED', 'Cannot rotate a revoked key');
+      }
+      if (err.message === 'INVALID_OVERLAP') {
+        return sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'overlapMs must be a positive integer number of milliseconds',
+        );
       }
     }
     return sendError(res, 500, 'INTERNAL_ERROR', 'Failed to rotate API key');

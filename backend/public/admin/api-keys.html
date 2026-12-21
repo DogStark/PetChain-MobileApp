@@ -191,6 +191,7 @@
             <th>Prefix</th>
             <th>Scopes</th>
             <th>Status</th>
+            <th>Rotation overlap</th>
             <th>Last used</th>
             <th>Actions</th>
           </tr>
@@ -287,6 +288,11 @@
             <td><code>${escapeHtml(k.keyPrefix)}…</code></td>
             <td>${k.scopes.map(escapeHtml).join(', ')}</td>
             <td>${statusBadge(k.status)}</td>
+            <td>${
+              k.status === 'rotating' && k.rotationOverlapEndsAt
+                ? `Until ${new Date(k.rotationOverlapEndsAt).toLocaleString()}`
+                : '—'
+            }</td>
             <td>${k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleString() : '—'}</td>
             <td class="actions">
               ${
@@ -339,8 +345,21 @@
 
       async function rotateKey(id) {
         if (!confirm('Rotate this key? The old key stays valid during the overlap period.')) return;
+        const overlapSeconds = window.prompt(
+          'Overlap period in seconds',
+          '604800',
+        );
+        if (overlapSeconds === null) return;
+        const overlapMs = Number(overlapSeconds) * 1000;
+        if (!Number.isInteger(overlapMs) || overlapMs <= 0) {
+          alert('Overlap period must be a positive whole number of seconds');
+          return;
+        }
         try {
-          const result = await api(`/api-keys/${id}/rotate`, { method: 'POST', body: '{}' });
+          const result = await api(`/api-keys/${id}/rotate`, {
+            method: 'POST',
+            body: JSON.stringify({ overlapMs }),
+          });
           showSecret(result.secret);
           await refresh();
         } catch (e) {
