@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   ScrollView,
@@ -19,6 +19,8 @@ import { OfflineBanner } from '../components/OfflineBanner';
 import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import { typography } from '../theme/typography';
+import type { RoutineStreakDay } from '../utils/routineStreak';
+import { getBreakRecoveryStatus } from '../utils/routineStreak';
 
 export const RoutineStreakScreen: React.FC = () => {
   const { t } = useTranslation();
@@ -28,15 +30,54 @@ export const RoutineStreakScreen: React.FC = () => {
 
   const {
     days,
-    streakSummary,
+    streak,
     selectedDate,
     selectDate,
     isLoading,
     isOffline,
     isPermissionDenied,
     error,
-    refetch,
+    retry,
+    goToPrevMonth,
+    goToNextMonth,
   } = useRoutineStreakCalendar(petId);
+  const [month, setMonth] = useState(() => new Date());
+
+  const dayMap = useMemo<Record<string, RoutineStreakDay>>(() => {
+    const result: Record<string, RoutineStreakDay> = {};
+    for (const day of days) {
+      result[day.date] = {
+        date: day.date,
+        state: day.status,
+        eventCount: day.status === 'unknown' ? 0 : 1,
+      };
+    }
+    return result;
+  }, [days]);
+
+  const streakSummary = useMemo(
+    () => ({
+      currentStreak: streak.current,
+      longestStreak: streak.longest,
+    }),
+    [streak],
+  );
+
+  const selectedDay = useMemo(() => {
+    if (!selectedDate) return null;
+    const [year, monthNumber, day] = selectedDate.split('-').map(Number);
+    return new Date(year, monthNumber - 1, day);
+  }, [selectedDate]);
+
+  const recovery = useMemo(() => {
+    const referenceDate = new Date().toISOString().slice(0, 10);
+    const routineDays = days.map((day) => ({
+      date: day.date,
+      state: day.status,
+      eventCount: day.status === 'unknown' ? 0 : 1,
+    }));
+    return getBreakRecoveryStatus(routineDays, referenceDate);
+  }, [days]);
 
   const screenState = useScreenState({
     isLoading,
@@ -47,8 +88,27 @@ export const RoutineStreakScreen: React.FC = () => {
   });
 
   const handleRetry = useCallback(() => {
-    refetch();
-  }, [refetch]);
+    retry();
+  }, [retry]);
+
+  const handleMonthChange = useCallback(
+    (next: Date) => {
+      const nextKey = next.getFullYear() * 12 + next.getMonth();
+      const currentKey = month.getFullYear() * 12 + month.getMonth();
+      if (nextKey < currentKey) goToPrevMonth();
+      if (nextKey > currentKey) goToNextMonth();
+      setMonth(new Date(next.getFullYear(), next.getMonth(), 1));
+    },
+    [goToNextMonth, goToPrevMonth, month],
+  );
+
+  const handleSelectDay = useCallback(
+    (date: Date) => {
+      const value = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+      selectDate(value);
+    },
+    [selectDate],
+  );
 
   const streakSummaryContent = useMemo(() => {
     if (!streakSummary) {
@@ -164,11 +224,19 @@ export const RoutineStreakScreen: React.FC = () => {
       {streakSummaryContent}
 
       <RoutineStreakCalendar
-        days={days}
-        selectedDate={selectedDate}
-        onSelectDate={selectDate}
-        testID="routine-streak-calendar"
+        days={dayMap}
+        month={month}
+        selectedDate={selectedDay}
+        onMonthChange={handleMonthChange}
+        onSelectDay={handleSelectDay}
       />
+
+      {recovery.broken && recovery.incentive ? (
+        <View style={styles.recoveryCard} testID="routine-streak-recovery">
+          <Text style={styles.recoveryTitle}>{t('routineStreak.recovery.title', { defaultValue: 'Welcome back' })}</Text>
+          <Text style={styles.recoveryText}>{recovery.incentive}</Text>
+        </View>
+      ) : null}
 
       <View style={styles.legend} accessible accessibilityLabel={t('routineStreak.legend.accessibilityLabel')}>
         <Text style={styles.legendTitle} accessibilityRole="header">
@@ -241,6 +309,21 @@ const styles = StyleSheet.create({
     ...typography.caption,
     color: colors.textSecondary,
     marginTop: spacing.xs,
+  },
+  recoveryCard: {
+    marginTop: spacing.md,
+    padding: spacing.md,
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+  },
+  recoveryTitle: {
+    ...typography.subheading,
+    color: colors.textPrimary,
+    marginBottom: spacing.xs,
+  },
+  recoveryText: {
+    ...typography.body,
+    color: colors.textSecondary,
   },
   legend: {
     marginTop: spacing.md,
