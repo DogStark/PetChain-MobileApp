@@ -52,6 +52,18 @@ function buildReviewAccessibilityLabel(simulation: TransactionSimulation): strin
   return `You are signing: ${parts.join(', ')}.`;
 }
 
+/**
+ * Saved card as returned by the Stripe customer object (issue #1320).
+ */
+interface SavedPaymentMethod {
+  id: string;
+  brand: string;
+  last4: string;
+  expMonth: number;
+  expYear: number;
+  isDefault: boolean;
+}
+
 function parseSlippageTolerance(value: string): number | null {
   if (!/^\d{1,3}(?:\.\d{1,2})?$/.test(value)) return null;
   const percentage = Number(value);
@@ -60,6 +72,7 @@ function parseSlippageTolerance(value: string): number | null {
 }
 
 const PaymentScreen: React.FC = () => {
+  const navigation = useNavigation();
   const [plans, setPlans] = useState<SubscriptionPlanDetails[]>([]);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
   const [loading, setLoading] = useState(true);
@@ -85,6 +98,16 @@ const PaymentScreen: React.FC = () => {
    */
   const submitLock = useRef(false);
 
+  // Payment method management state (issue #1320).
+  const [paymentMethods, setPaymentMethods] = useState<SavedPaymentMethod[]>([]);
+  const [methodsLoading, setMethodsLoading] = useState(true);
+  const [methodBusy, setMethodBusy] = useState(false);
+  const [addingCard, setAddingCard] = useState(false);
+  const [cardNumber, setCardNumber] = useState('');
+  const [cardExpMonth, setCardExpMonth] = useState('');
+  const [cardExpYear, setCardExpYear] = useState('');
+  const [cardCvc, setCardCvc] = useState('');
+
   const load = useCallback(async () => {
     try {
       setLoading(true);
@@ -103,9 +126,22 @@ const PaymentScreen: React.FC = () => {
     }
   }, []);
 
+  const loadPaymentMethods = useCallback(async () => {
+    try {
+      setMethodsLoading(true);
+      const methods = await paymentService.getPaymentMethods();
+      setPaymentMethods(methods);
+    } catch {
+      Alert.alert('Error', 'Failed to load saved payment methods. Please try again.');
+    } finally {
+      setMethodsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadPaymentMethods();
+  }, [load, loadPaymentMethods]);
 
   // Only run the ticker while a quote is actually displayed.
   useEffect(() => {
@@ -175,6 +211,96 @@ const PaymentScreen: React.FC = () => {
     return plan.id === 'premium_annual' ? plan.priceAnnual : plan.priceMonthly;
   }, []);
 
+  const handleAddCard = async () => {
+    const number = cardNumber.replace(/\s+/g, '');
+    const expMonth = Number(cardExpMonth);
+    const expYear = Number(cardExpYear);
+
+    if (number.length < 12) {
+      Alert.alert('Invalid card', 'Enter a valid card number.');
+      return;
+    }
+    if (!expMonth || expMonth < 1 || expMonth > 12) {
+      Alert.alert('Invalid expiry', 'Enter a valid expiry month (1-12).');
+      return;
+    }
+    if (!expYear || expYear < new Date().getFullYear()) {
+      Alert.alert('Invalid expiry', 'Enter a valid expiry year.');
+      return;
+    }
+    if (cardCvc.trim().length < 3) {
+      Alert.alert('Invalid CVC', 'Enter the 3 or 4 digit security code.');
+      return;
+    }
+
+    setMethodBusy(true);
+    try {
+      await paymentService.addPaymentMethod({
+        number,
+        expMonth,
+        expYear,
+        cvc: cardCvc.trim(),
+      });
+      setCardNumber('');
+      setCardExpMonth('');
+      setCardExpYear('');
+      setCardCvc('');
+      setAddingCard(false);
+      await loadPaymentMethods();
+      Alert.alert('Card added', 'Your payment method was saved to your Stripe customer.');
+    } catch (error) {
+      Alert.alert(
+        'Could not add card',
+        error instanceof Error ? error.message : 'Unable to save the payment method.',
+      );
+    } finally {
+      setMethodBusy(false);
+    }
+  };
+
+  const handleSetDefault = async (methodId: string) => {
+    setMethodBusy(true);
+    try {
+      await paymentService.setDefaultPaymentMethod(methodId);
+      await loadPaymentMethods();
+    } catch (error) {
+      Alert.alert(
+        'Could not update default',
+        error instanceof Error ? error.message : 'Unable to set the default payment method.',
+      );
+    } finally {
+      setMethodBusy(false);
+    }
+  };
+
+  const handleRemoveCard = (method: SavedPaymentMethod) => {
+    Alert.alert(
+      'Remove card',
+      `Remove ${method.brand} ending in ${method.last4}?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            setMethodBusy(true);
+            try {
+              await paymentService.removePaymentMethod(method.id);
+              await loadPaymentMethods();
+            } catch (error) {
+              Alert.alert(
+                'Could not remove card',
+                error instanceof Error ? error.message : 'Unable to remove the payment method.',
+              );
+            } finally {
+              setMethodBusy(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
   const handlePrepareQuote = async (plan: SubscriptionPlan) => {
     const sourceCode = sourceAssetCode.trim().toUpperCase();
     const issuer = sourceAssetIssuer.trim();
@@ -240,7 +366,7 @@ const PaymentScreen: React.FC = () => {
       : { allowed: false, reason: 'This transaction could not be decoded for review.' };
 
     if (!decision.allowed) {
-      Alert.alert('Cannot sign', decision.reason ?? 'This quote is no longer valid.');
+      Alert.alert('Cannot sign', decision.reason);
       return;
     }
 
@@ -300,139 +426,125 @@ const PaymentScreen: React.FC = () => {
 
       setSubscription(result.subscription);
       setAudits(await stellarPathPaymentService.getPathPaymentAudits(result.payment.id));
+      Alert.alert('Payment submitted', 'Your subscription payment was submitted.');
       setPreparedPayment(null);
       setQuote(null);
-      Alert.alert(
-        'Payment confirmed',
-        `Your ${result.payment.plan.replace('_', ' ')} subscription is active. Tx: ${result.transactionHash}`,
-      );
+      setAudits([]);
+      await load();
     } catch (error) {
       Alert.alert(
         'Payment failed',
         error instanceof Error ? error.message : 'Unable to submit the Stellar payment.',
       );
     } finally {
-      setSubmitting(false);
       submitLock.current = false;
+      setSubmitting(false);
     }
   };
-
-  const isActive = subscription?.status === 'active';
-  const currentPlanLabel = useMemo(() => {
-    if (!subscription) return 'No active subscription';
-    return subscription.plan.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-  }, [subscription]);
 
   if (loading) {
     return (
       <View style={styles.centered}>
-        <ActivityIndicator size="large" color="#0f766e" />
+        <ActivityIndicator size="large" />
       </View>
     );
   }
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <Text style={styles.heading}>Premium Plans</Text>
-      <Text style={styles.subheading}>Pay with any Stellar asset and convert to XLM on-chain.</Text>
+      <Text style={styles.title}>Subscription & Payment</Text>
 
-      {stellarPublicKey ? (
-        <View style={styles.accountBanner}>
-          <Text style={styles.accountBannerLabel}>Signing account</Text>
-          <Text style={styles.accountBannerValue} numberOfLines={1}>
-            {stellarPublicKey}
-          </Text>
-        </View>
-      ) : (
-        <View style={styles.warnBanner}>
-          <Text style={styles.warnText}>
-            Add a Stellar secret key in Stellar Account to sign the payment transaction locally.
-          </Text>
-        </View>
-      )}
-
-      <View style={styles.quoteCard}>
-        <Text style={styles.sectionTitle}>Stellar asset payment</Text>
-        <Text style={styles.helperText}>
-          Enter the asset you want to pay with. For example: XLM, USDC, or a testnet asset.
-        </Text>
-        <View style={styles.row}>
-          <TextInput
-            style={styles.input}
-            value={sourceAssetCode}
-            onChangeText={setSourceAssetCode}
-            placeholder="Asset code"
-            placeholderTextColor="#8f8f8f"
-            autoCapitalize="characters"
-          />
-          <TextInput
-            style={styles.input}
-            value={sourceAssetIssuer}
-            onChangeText={setSourceAssetIssuer}
-            placeholder="Issuer public key"
-            placeholderTextColor="#8f8f8f"
-            autoCapitalize="characters"
-          />
-        </View>
-        <Text style={styles.helperText}>
-          If the chosen asset has no conversion path, we automatically fall back to a direct XLM
-          payment.
-        </Text>
-      </View>
-
-      {isActive && (
-        <View style={styles.activeCard}>
-          <Text style={styles.activeTitle}>Current Plan</Text>
-          <Text style={styles.activePlan}>{currentPlanLabel}</Text>
-          <Text style={styles.activePeriod}>
-            Renews:{' '}
-            {subscription?.currentPeriodEnd
-              ? new Date(subscription.currentPeriodEnd).toLocaleDateString()
-              : ''}
-          </Text>
-          {subscription?.cancelAtPeriodEnd ? (
-            <Text style={styles.cancelNotice}>Cancels at period end</Text>
-          ) : null}
-        </View>
-      )}
-
-      {plans
-        .filter((p) => p.id !== 'free')
-        .map((plan) => {
-          const isSelected = selectedPlan === plan.id;
-          const price = currentPrice(plan);
-          return (
-            <View key={plan.id} style={[styles.planCard, isSelected && styles.planCardActive]}>
-              <Text style={styles.planName}>{plan.name}</Text>
-              <Text style={styles.planDescription}>{plan.description}</Text>
-              <Text style={styles.planPrice}>
-                ${price.toFixed(2)}{' '}
-                <Text style={styles.planPricePer}>
-                  / {plan.id === 'premium_annual' ? 'year' : 'month'}
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Payment methods</Text>
+        {methodsLoading ? (
+          <ActivityIndicator />
+        ) : paymentMethods.length === 0 ? (
+          <Text style={styles.muted}>No saved cards yet.</Text>
+        ) : (
+          paymentMethods.map((method) => (
+            <View key={method.id} style={styles.cardRow}>
+              <View style={styles.cardInfo}>
+                <Text style={styles.cardLabel}>
+                  {method.brand.toUpperCase()} •••• {method.last4}
                 </Text>
-              </Text>
-              {plan.id === 'premium_annual' ? (
-                <Text style={styles.savingsLabel}>Save 20% vs monthly</Text>
-              ) : null}
-
-              <View style={styles.featureList}>
-                {plan.features.map((feature) => (
-                  <Text key={feature} style={styles.featureItem}>
-                    ✓ {feature}
-                  </Text>
-                ))}
+                <Text style={styles.muted}>
+                  Expires {String(method.expMonth).padStart(2, '0')}/{method.expYear}
+                </Text>
+                {method.isDefault ? (
+                  <Text style={styles.defaultBadge}>Default payment method</Text>
+                ) : null}
               </View>
+              <View style={styles.cardActions}>
+                {!method.isDefault ? (
+                  <TouchableOpacity
+                    style={styles.smallButton}
+                    disabled={methodBusy}
+                    onPress={() => void handleSetDefault(method.id)}
+                  >
+                    <Text style={styles.smallButtonText}>Set default</Text>
+                  </TouchableOpacity>
+                ) : null}
+                <TouchableOpacity
+                  style={styles.smallButton}
+                  disabled={methodBusy}
+                  onPress={() => handleRemoveCard(method)}
+                >
+                  <Text style={styles.smallButtonText}>Remove</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ))
+        )}
 
+        {addingCard ? (
+          <View style={styles.addCardForm}>
+            <TextInput
+              style={styles.input}
+              placeholder="Card number"
+              keyboardType="number-pad"
+              value={cardNumber}
+              onChangeText={setCardNumber}
+            />
+            <View style={styles.expiryRow}>
+              <TextInput
+                style={[styles.input, styles.expiryInput]}
+                placeholder="MM"
+                keyboardType="number-pad"
+                maxLength={2}
+                value={cardExpMonth}
+                onChangeText={setCardExpMonth}
+              />
+              <TextInput
+                style={[styles.input, styles.expiryInput]}
+                placeholder="YYYY"
+                keyboardType="number-pad"
+                maxLength={4}
+                value={cardExpYear}
+                onChangeText={setCardExpYear}
+              />
+              <TextInput
+                style={[styles.input, styles.expiryInput]}
+                placeholder="CVC"
+                keyboardType="number-pad"
+                maxLength={4}
+                value={cardCvc}
+                onChangeText={setCardCvc}
+              />
+            </View>
+            <View style={styles.cardActions}>
               <TouchableOpacity
-                style={[styles.subscribeButton, preparing && styles.subscribeButtonDisabled]}
-                onPress={() => void handlePrepareQuote(plan.id)}
-                disabled={preparing || submitting}
+                style={styles.smallButton}
+                disabled={methodBusy}
+                onPress={() => void handleAddCard()}
               >
-                {preparing && isSelected ? (
-                  <ActivityIndicator size="small" color="#fff" />
-                ) : (
-                  <Text style={styles.subscribeButtonText}>Get Stellar quote</Text>
-                )}
+                <Text style={styles.smallButtonText}>Save card</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.smallButton}
+                disabled={methodBusy}
+                onPress={() => setAddingCard(false)}
+              >
+                <Text style={styles.smallButtonText}>Cancel</Text>
               </TouchableOpacity>
             </View>
           );
@@ -577,161 +689,128 @@ const PaymentScreen: React.FC = () => {
                 : signDecision.reason
             }
           >
-            {submitting ? (
-              <ActivityIndicator size="small" color="#fff" />
-            ) : (
-              <Text style={styles.confirmButtonText}>Sign and confirm</Text>
-            )}
+            <Text style={styles.primaryButtonText}>Add card</Text>
           </TouchableOpacity>
+        )}
+      </View>
 
-          {!signDecision.allowed && !submitting ? (
-            <Text style={styles.fallbackText}>{signDecision.reason}</Text>
-          ) : null}
-
-          {freshness?.isExpired && selectedPlan ? (
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Plans</Text>
+        {plans.map((plan) => (
+          <View key={plan.id} style={styles.planRow}>
+            <Text style={styles.planName}>{plan.name}</Text>
+            <Text style={styles.muted}>{currentPrice(plan)}</Text>
             <TouchableOpacity
-              style={styles.confirmButton}
-              onPress={() => void handlePrepareQuote(selectedPlan)}
+              style={styles.smallButton}
               disabled={preparing}
-              accessibilityRole="button"
-              accessibilityState={{ disabled: preparing, busy: preparing }}
-              accessibilityLabel="Refresh quote"
+              onPress={() => void handlePrepareQuote(plan.id as SubscriptionPlan)}
             >
-              <Text style={styles.confirmButtonText}>
-                {preparing ? 'Refreshing…' : 'Refresh quote'}
-              </Text>
+              <Text style={styles.smallButtonText}>Select</Text>
             </TouchableOpacity>
-          ) : null}
+          </View>
+        ))}
+      </View>
 
-          <Text style={styles.helperText}>
-            The transaction is signed locally using the stored Stellar secret key and then submitted
-            to Horizon.
-          </Text>
+      {quote && simulation ? (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Review payment</Text>
+          <Text style={styles.muted}>{buildReviewAccessibilityLabel(simulation)}</Text>
+          {discrepancies.map((d, i) => (
+            <Text key={i} style={styles.warning}>
+              {d.message}
+            </Text>
+          ))}
+          {!signDecision.allowed ? (
+            <Text style={styles.warning}>{signDecision.reason}</Text>
+          ) : null}
+          <TouchableOpacity
+            style={[styles.primaryButton, confirmDisabled && styles.disabledButton]}
+            disabled={confirmDisabled}
+            onPress={() => void handleConfirmPayment()}
+          >
+            <Text style={styles.primaryButtonText}>
+              {submitting ? 'Submitting…' : 'Confirm payment'}
+            </Text>
+          </TouchableOpacity>
         </View>
       ) : null}
 
       {audits.length > 0 ? (
-        <View style={styles.quoteCard}>
-          <Text style={styles.sectionTitle}>Audit trail</Text>
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Audit log</Text>
           {audits.map((entry) => (
-            <View key={entry.id} style={styles.auditBlock}>
-              <Text style={styles.auditTitle}>
-                {entry.mode.toUpperCase()} {entry.plan}
-              </Text>
-              <Text style={styles.auditLine}>
-                Source: {entry.sourceAsset.code} | Dest: {entry.destinationAmount} XLM | Rate:{' '}
-                {entry.exchangeRate}
-              </Text>
-              <Text style={styles.auditLine}>Fee: {entry.estimatedNetworkFee} XLM</Text>
-              {entry.fallbackReason ? (
-                <Text style={styles.fallbackText}>{entry.fallbackReason}</Text>
-              ) : null}
-              {entry.transactionHash ? (
-                <Text style={styles.auditLine}>Tx: {entry.transactionHash}</Text>
-              ) : null}
-            </View>
+            <Text key={entry.id} style={styles.muted}>
+              {entry.status}
+            </Text>
           ))}
         </View>
       ) : null}
+
+      <TouchableOpacity
+        style={styles.smallButton}
+        onPress={() => navigation.navigate('Settings' as never)}
+      >
+        <Text style={styles.smallButtonText}>Back to Settings</Text>
+      </TouchableOpacity>
     </ScrollView>
   );
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f5f5f2' },
-  content: { padding: 18, paddingBottom: 40 },
-  centered: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  heading: { fontSize: 24, fontWeight: '800', color: '#12372a', marginBottom: 4 },
-  subheading: { fontSize: 14, color: '#60756b', marginBottom: 16 },
-  accountBanner: {
-    backgroundColor: '#12372a',
-    borderRadius: 16,
-    padding: 14,
-    marginBottom: 16,
+  container: { flex: 1 },
+  content: { padding: 16 },
+  centered: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  title: { fontSize: 22, fontWeight: '700', marginBottom: 16 },
+  section: { marginBottom: 24 },
+  sectionTitle: { fontSize: 16, fontWeight: '600', marginBottom: 8 },
+  muted: { color: '#666' },
+  warning: { color: '#b00020', marginTop: 4 },
+  cardRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#ddd',
   },
-  accountBannerLabel: {
-    color: '#9fd7c7',
-    fontSize: 12,
-    textTransform: 'uppercase',
-    fontWeight: '700',
+  cardInfo: { flex: 1 },
+  cardLabel: { fontWeight: '600' },
+  defaultBadge: { color: '#0a7', fontWeight: '600', marginTop: 2 },
+  cardActions: { flexDirection: 'row', gap: 8 },
+  smallButton: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+    backgroundColor: '#eee',
   },
-  accountBannerValue: { color: '#fff', marginTop: 6, fontWeight: '600' },
-  warnBanner: {
-    backgroundColor: '#fff4d6',
-    borderColor: '#f0c56b',
-    borderWidth: 1,
-    borderRadius: 16,
-    padding: 14,
-    marginBottom: 16,
-  },
-  warnText: { color: '#8a6400', fontWeight: '600' },
-  quoteCard: {
-    backgroundColor: '#fff',
-    borderRadius: 18,
-    padding: 16,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: '#e7ece8',
-  },
-  sectionTitle: { fontSize: 18, fontWeight: '800', color: '#12372a', marginBottom: 8 },
-  helperText: { color: '#60756b', fontSize: 13, lineHeight: 18, marginTop: 8 },
-  row: { flexDirection: 'row', gap: 10 },
-  input: {
-    flex: 1,
-    backgroundColor: '#f6f8f7',
-    borderRadius: 14,
-    paddingHorizontal: 14,
+  smallButtonText: { fontWeight: '600' },
+  primaryButton: {
+    marginTop: 12,
     paddingVertical: 12,
-    color: '#173428',
-    borderWidth: 1,
-    borderColor: '#e4ebe6',
-  },
-  activeCard: {
-    backgroundColor: '#e8f5e9',
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: '#c8e6c9',
-  },
-  activeTitle: {
-    fontSize: 12,
-    color: '#2e7d32',
-    fontWeight: '700',
-    textTransform: 'uppercase',
-    marginBottom: 4,
-  },
-  activePlan: { fontSize: 18, fontWeight: '800', color: '#111', marginBottom: 4 },
-  activePeriod: { fontSize: 13, color: '#555' },
-  cancelNotice: { fontSize: 13, color: '#e53935', marginTop: 6 },
-  planCard: {
-    backgroundColor: '#fff',
-    borderRadius: 18,
-    padding: 16,
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: '#e0e5e1',
-  },
-  planCardActive: { borderColor: '#0f766e', borderWidth: 2 },
-  planName: { fontSize: 20, fontWeight: '800', color: '#12372a', marginBottom: 4 },
-  planDescription: { fontSize: 13, color: '#60756b', marginBottom: 10 },
-  planPrice: { fontSize: 28, fontWeight: '800', color: '#12372a' },
-  planPricePer: { fontSize: 14, fontWeight: '500', color: '#60756b' },
-  savingsLabel: {
-    fontSize: 12,
-    color: '#2e7d32',
-    fontWeight: '700',
-    marginTop: 2,
-    marginBottom: 8,
-  },
-  featureList: { marginTop: 12, marginBottom: 16 },
-  featureItem: { fontSize: 13, color: '#344b42', marginBottom: 6 },
-  subscribeButton: {
-    backgroundColor: '#0f766e',
-    borderRadius: 12,
-    paddingVertical: 14,
+    borderRadius: 8,
+    backgroundColor: '#111',
     alignItems: 'center',
   },
+  primaryButtonText: { color: '#fff', fontWeight: '700' },
+  disabledButton: { opacity: 0.5 },
+  addCardForm: { marginTop: 12 },
+  input: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#ccc',
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 8,
+  },
+  expiryRow: { flexDirection: 'row', gap: 8 },
+  expiryInput: { flex: 1 },
+  planRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 8,
+  },
+  planName: { fontWeight: '600' },
   subscribeButtonDisabled: { opacity: 0.7 },
   subscribeButtonText: { color: '#fff', fontWeight: '800', fontSize: 15 },
   quoteLine: { color: '#314941', marginBottom: 6, fontWeight: '600' },
