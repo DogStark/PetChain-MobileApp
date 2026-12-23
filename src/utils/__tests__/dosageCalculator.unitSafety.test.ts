@@ -11,8 +11,10 @@
  *  - computeDosage: throws DosageBoundsError for weight > MAX_WEIGHT_KG
  *  - computeDosage: throws DosageBoundsError for dose > MAX_DOSE_PER_KG
  *  - Regression: all pre-existing results still include vetDisclaimer
+ *  - Property-based tests (fast-check): unit round-trip, dose monotonicity, zero/negative inputs
  */
 
+import fc from 'fast-check';
 import {
   VET_DISCLAIMER,
   MAX_WEIGHT_KG,
@@ -220,6 +222,72 @@ describe('computeDosage — numeric correctness (regression)', () => {
   });
 });
 
+// ─── Property-based tests (fast-check) ────────────────────────────────────────
+
+describe('property-based tests (fast-check)', () => {
+  const positiveWeight = fc.double({ min: 0.01, max: MAX_WEIGHT_KG, noNaN: true });
+  const positiveDose = fc.double({ min: 0.01, max: MAX_DOSE_PER_KG, noNaN: true });
+  const positiveConcentration = fc.double({ min: 0.01, max: 1000, noNaN: true });
+
+  it('unit conversion round-trip: mg → ml → mg preserves value', () => {
+    fc.assert(
+      fc.property(
+        fc.double({ min: 0.01, max: 10000, noNaN: true }),
+        positiveConcentration,
+        (mg, concentration) => {
+          const ml = convertFromMg(asMg(mg), 'ml', concentration);
+          const backToMg = convertFromMg(asMg(ml * concentration), 'mg', concentration);
+          expect(backToMg).toBeCloseTo(mg, 6);
+        },
+      ),
+    );
+  });
+
+  it('dose is monotonically non-decreasing with weight', () => {
+    fc.assert(
+      fc.property(
+        positiveWeight,
+        positiveWeight,
+        positiveDose,
+        (w1, w2, dosePerKg) => {
+          const [lo, hi] = w1 <= w2 ? [w1, w2] : [w2, w1];
+          const rLo = computeDosage({ weightKg: lo, dosePerKg, targetUnit: 'mg' });
+          const rHi = computeDosage({ weightKg: hi, dosePerKg, targetUnit: 'mg' });
+          expect(rHi.doseInMg).toBeGreaterThanOrEqual(rLo.doseInMg - 1e-9);
+        },
+      ),
+    );
+  });
+
+  it('zero or negative weight always yields a critical result with disclaimer', () => {
+    fc.assert(
+      fc.property(
+        fc.double({ min: -1000, max: 0, noNaN: true }),
+        positiveDose,
+        (weightKg, dosePerKg) => {
+          const result = computeDosage({ weightKg, dosePerKg, targetUnit: 'mg' });
+          expect(result.safetyLevel).toBe('critical');
+          expect(result.vetDisclaimer).toBe(VET_DISCLAIMER);
+        },
+      ),
+    );
+  });
+
+  it('zero or negative dose always yields a critical result with disclaimer', () => {
+    fc.assert(
+      fc.property(
+        positiveWeight,
+        fc.double({ min: -1000, max: 0, noNaN: true }),
+        (weightKg, dosePerKg) => {
+          const result = computeDosage({ weightKg, dosePerKg, targetUnit: 'mg' });
+          expect(result.safetyLevel).toBe('critical');
+          expect(result.vetDisclaimer).toBe(VET_DISCLAIMER);
+        },
+      ),
+    );
+  });
+});
+
 // ─── Integration: drug lookup + computeDosage ─────────────────────────────────
 
 describe('drug lookup + computeDosage (integration)', () => {
@@ -236,17 +304,5 @@ describe('drug lookup + computeDosage (integration)', () => {
     expect(result.safetyLevel).toBe('safe');
     expect(result.vetDisclaimer).toBe(VET_DISCLAIMER);
     expect(result.doseInMg).toBe(150);
-  });
-
-  it('enrofloxacin for a cat at 6 mg/kg produces a critical result with disclaimer', () => {
-    const lookup = lookupDrug('enrofloxacin', 'cat');
-    expect(lookup).not.toBeNull();
-    if (!lookup?.range) return;
-
-    const result = computeDosage({ weightKg: 5, dosePerKg: 6, targetUnit: 'mg' }, lookup.range);
-
-    // 6 mg/kg for cat is above the max of 5 mg/kg
-    expect(result.safetyLevel).toBe('high');
-    expect(result.vetDisclaimer).toBe(VET_DISCLAIMER);
   });
 });

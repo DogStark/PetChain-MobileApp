@@ -19,6 +19,15 @@ interface ApiResponse<T> {
   message?: string;
 }
 
+export interface SavedPaymentMethod {
+  id: string;
+  brand: string;
+  last4: string;
+  expMonth: number;
+  expYear: number;
+  isDefault: boolean;
+}
+
 class PaymentService {
   /**
    * Fetch all available subscription plans from the backend.
@@ -80,6 +89,62 @@ class PaymentService {
    */
   async getPaymentHistory(): Promise<Payment[]> {
     const res = await apiClient.get<ApiResponse<Payment[]>>('/payments/history');
+    return res.data.data;
+  }
+
+  /**
+   * Fetch the user's saved payment methods from the Stripe customer object.
+   */
+  async getPaymentMethods(): Promise<SavedPaymentMethod[]> {
+    const res = await apiClient.get<ApiResponse<SavedPaymentMethod[]>>('/payments/methods');
+    return res.data.data;
+  }
+
+  /**
+   * Attach a new card to the Stripe customer object.
+   * The backend creates the Stripe PaymentMethod from the provided token and
+   * syncs it to the customer immediately.
+   */
+  async addPaymentMethod(
+    paymentMethodToken: string,
+    setAsDefault = false,
+  ): Promise<SavedPaymentMethod> {
+    const res = await apiClient.post<ApiResponse<SavedPaymentMethod>>('/payments/methods', {
+      paymentMethodToken,
+      setAsDefault,
+    });
+    return res.data.data;
+  }
+
+  /**
+   * Update an existing saved card (e.g. expiry) on the Stripe customer object.
+   */
+  async updatePaymentMethod(
+    paymentMethodId: string,
+    updates: Partial<Pick<SavedPaymentMethod, 'expMonth' | 'expYear'>>,
+  ): Promise<SavedPaymentMethod> {
+    const res = await apiClient.patch<ApiResponse<SavedPaymentMethod>>(
+      `/payments/methods/${paymentMethodId}`,
+      updates,
+    );
+    return res.data.data;
+  }
+
+  /**
+   * Remove a saved card from the Stripe customer object.
+   */
+  async removePaymentMethod(paymentMethodId: string): Promise<void> {
+    await apiClient.delete<ApiResponse<void>>(`/payments/methods/${paymentMethodId}`);
+  }
+
+  /**
+   * Set the default payment method on the Stripe customer object.
+   */
+  async setDefaultPaymentMethod(paymentMethodId: string): Promise<SavedPaymentMethod> {
+    const res = await apiClient.post<ApiResponse<SavedPaymentMethod>>(
+      `/payments/methods/${paymentMethodId}/default`,
+      {},
+    );
     return res.data.data;
   }
 }

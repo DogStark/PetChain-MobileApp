@@ -11,9 +11,15 @@ v1 will continue to work until **1 December 2026**. Every v1 response includes:
 
 ```
 Deprecation: true
-Sunset: Mon, 01 Dec 2026 00:00:00 GMT
-Link: </api/v2>; rel="successor-version"
+Sunset: Tue, 01 Dec 2026 00:00:00 GMT
+X-Sunset-Date: Tue, 01 Dec 2026 00:00:00 GMT
+X-API-Deprecated: true
+Link: </api/v2>; rel="successor-version", </api/docs/migration-v1-to-v2.md>; rel="deprecation"
 ```
+
+### Usage telemetry
+
+Every v1 request is logged as an `api_v1_request` analytics event tagged with the endpoint and the client version. Send your app version in the optional `X-Client-Version` request header (for example `X-Client-Version: 3.4.1`) so we can tell which clients still depend on v1. Requests without it are tagged `unknown`.
 
 ---
 
@@ -101,3 +107,4 @@ Send `birthDate` instead of `dateOfBirth`.
 - [ ] Rename `pet.owner` → `pet.ownerInfo` in all read paths
 - [ ] Update `POST /pets` body: `dateOfBirth` → `birthDate`
 - [ ] Handle `DELETE /pets/:id` returning `204` (no body)
+- [ ] Send `X-Client-Version` on requests so v1 usage can be attributed to your app release

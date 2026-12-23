@@ -125,6 +125,98 @@ export function processRotationExpiry(): void {
   }
 }
 
+/**
+ * Notification transport for API key expiry warnings. The host application
+ * injects an implementation that delivers via email or a registered webhook.
+ */
+export interface ApiKeyExpiryNotifier {
+  send(notification: ApiKeyExpiryNotification): Promise<void>;
+}
+
+export interface ApiKeyExpiryNotification {
+  keyId: string;
+  keyAlias: string;
+  keyPrefix: string;
+  owner: string;
+  expiresAt: string;
+  daysUntilExpiry: number;
+  subject: string;
+  body: string;
+  renewalInstructions: string;
+}
+
+/** Window before expiry in which owners are warned. */
+export const API_KEY_EXPIRY_NOTIFICATION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+let expiryNotifier: ApiKeyExpiryNotifier | null = null;
+
+/** Register the email/webhook transport used for expiry notifications. */
+export function setApiKeyExpiryNotifier(notifier: ApiKeyExpiryNotifier | null): void {
+  expiryNotifier = notifier;
+}
+
+/** Build the notification payload, including alias, expiry date and renewal steps. */
+export function buildApiKeyExpiryNotification(
+  key: ApiKey,
+  now = Date.now(),
+): ApiKeyExpiryNotification {
+  const expiresAt = key.expiresAt as string;
+  const daysUntilExpiry = Math.max(
+    0,
+    Math.ceil((new Date(expiresAt).getTime() - now) / (24 * 60 * 60 * 1000)),
+  );
+  const renewalInstructions =
+    'Rotate this key from the API keys dashboard (POST /api/keys/:id/rotate) before it expires. ' +
+    'The old key keeps working during the rotation overlap window so you can deploy the new secret safely.';
+  return {
+    keyId: key.id,
+    keyAlias: key.name,
+    keyPrefix: key.keyPrefix,
+    owner: key.createdBy,
+    expiresAt,
+    daysUntilExpiry,
+    subject: `API key "${key.name}" expires in ${daysUntilExpiry} day(s)`,
+    body:
+      `API key "${key.name}" (${key.keyPrefix}…) will expire on ${expiresAt}. ` +
+      `Renew it before then to avoid service interruption.`,
+    renewalInstructions,
+  };
+}
+
+/**
+ * Daily job: notify owners of API keys expiring within the next 7 days.
+ * Each key is notified at most once per expiry window.
+ */
+export async function notifyExpiringApiKeys(
+  now = Date.now(),
+): Promise<{ notified: number; skipped: number }> {
+  processRotationExpiry();
+  const windowEnd = now + API_KEY_EXPIRY_NOTIFICATION_WINDOW_MS;
+  let notified = 0;
+  let skipped = 0;
+
+  for (const key of store.apiKeys.values()) {
+    if (key.status === 'revoked' || !key.expiresAt) continue;
+    const expiresAtMs = new Date(key.expiresAt).getTime();
+    if (expiresAtMs <= now || expiresAtMs > windowEnd) continue;
+    if (key.expiryNotifiedAt) {
+      skipped += 1;
+      continue;
+    }
+    if (!expiryNotifier) {
+      skipped += 1;
+      continue;
+    }
+    const notification = buildApiKeyExpiryNotification(key, now);
+    await expiryNotifier.send(notification);
+    key.expiryNotifiedAt = nowIso();
+    key.updatedAt = nowIso();
+    notified += 1;
+  }
+
+  return { notified, skipped };
+}
+
 export async function createApiKey(
   input: CreateApiKeyInput,
   createdBy: string,
@@ -271,149 +363,3 @@ export async function rotateApiKey(
 
   return { key: toPublic(record), secret };
 }
-
-export function revokeApiKey(id: string): ApiKeyPublic | null {
-  const key = store.apiKeys.get(id);
-  if (!key) return null;
-  if (key.status === 'revoked') return toPublic(key);
-
-  key.status = 'revoked';
-  key.revokedAt = nowIso();
-  key.updatedAt = nowIso();
-  return toPublic(key);
-}
-
-export function recordUsage(
-  apiKeyId: string,
-  endpoint: string,
-  method: string,
-  statusCode: number,
-): void {
-  const record: ApiKeyUsageRecord = {
-    id: newId(),
-    apiKeyId,
-    endpoint,
-    method: method.toUpperCase(),
-    statusCode,
-    timestamp: nowIso(),
-  };
-  store.apiKeyUsage.push(record);
-}
-
-export function getUsageSummary(apiKeyId?: string): ApiKeyUsageSummary[] {
-  const records = apiKeyId
-    ? store.apiKeyUsage.filter((r) => r.apiKeyId === apiKeyId)
-    : store.apiKeyUsage;
-
-  const map = new Map<string, ApiKeyUsageSummary>();
-
-  for (const r of records) {
-    const bucketKey = `${r.apiKeyId}|${r.method}|${r.endpoint}`;
-    const existing = map.get(bucketKey);
-    if (!existing) {
-      map.set(bucketKey, {
-        apiKeyId: r.apiKeyId,
-        endpoint: r.endpoint,
-        method: r.method,
-        count: 1,
-        lastCalledAt: r.timestamp,
-      });
-    } else {
-      existing.count += 1;
-      if (r.timestamp > existing.lastCalledAt) {
-        existing.lastCalledAt = r.timestamp;
-      }
-    }
-  }
-
-  return [...map.values()].sort((a, b) => b.lastCalledAt.localeCompare(a.lastCalledAt));
-}
-
-/** Sliding-window rate limit per apiKeyId + endpoint. */
-export function checkRateLimit(apiKeyId: string, endpoint: string): boolean {
-  const bucketKey = createHash('sha256').update(`${apiKeyId}:${endpoint}`).digest('hex');
-  const now = Date.now();
-  let bucket = rateLimitBuckets.get(bucketKey);
-
-  if (!bucket || now - bucket.windowStart >= RATE_LIMIT_WINDOW_MS) {
-    bucket = { count: 0, windowStart: now };
-    rateLimitBuckets.set(bucketKey, bucket);
-  }
-
-  if (bucket.count >= RATE_LIMIT_MAX) {
-    return false;
-  }
-
-  bucket.count += 1;
-  return true;
-}
-
-/**
- * Enforce the key's own per-minute budget in Redis, independent of IP limits.
- * Falls back to the in-memory sliding window when Redis is unavailable.
- */
-export async function checkKeyRateLimit(key: ApiKey): Promise<ApiKeyRateLimitResult> {
-  const limit = resolveLimit(key);
-  const redis = rateLimitRedis;
-
-  if (!redis) {
-    const allowed = checkRateLimit(key.id, '*');
-    return { allowed, limit, remaining: allowed ? limit - 1 : 0, retryAfter: 60 };
-  }
-
-  const window = Math.floor(Date.now() / RATE_LIMIT_WINDOW_MS);
-  const redisKey = `${API_KEY_RATE_LIMIT_PREFIX}${key.id}:${window}`;
-
-  try {
-    const count = await redis.incr(redisKey);
-    if (count === 1) {
-      await redis.expire(redisKey, Math.ceil(RATE_LIMIT_WINDOW_MS / 1000));
-    }
-    const ttl = await redis.ttl(redisKey);
-    const retryAfter = ttl > 0 ? ttl : Math.ceil(RATE_LIMIT_WINDOW_MS / 1000);
-    const allowed = count <= limit;
-    return {
-      allowed,
-      limit,
-      remaining: Math.max(0, limit - count),
-      retryAfter,
-    };
-  } catch {
-    const allowed = checkRateLimit(key.id, '*');
-    return { allowed, limit, remaining: allowed ? limit - 1 : 0, retryAfter: 60 };
-  }
-}
-
-/** Reset in-memory state (tests). */
-export function resetApiKeyStore(): void {
-  store.apiKeys.clear();
-  store.apiKeyUsage.length = 0;
-  rateLimitBuckets.clear();
-}
-
-export function getAvailableScopes(): readonly ApiKeyScope[] {
-  return API_KEY_SCOPES;
-}
-
-export default {
-  createApiKey,
-  listApiKeys,
-  getApiKey,
-  validateApiKey,
-  rotateApiKey,
-  revokeApiKey,
-  recordUsage,
-  getUsageSummary,
-  checkRateLimit,
-  checkKeyRateLimit,
-  setRateLimitRedis,
-  hasScope,
-  generateKeyMaterial,
-  hashKey,
-  verifyKey,
-  processRotationExpiry,
-  cleanupExpiredApiKeys,
-  resetApiKeyStore,
-  getAvailableScopes,
-  DEFAULT_ROTATION_OVERLAP_MS,
-};

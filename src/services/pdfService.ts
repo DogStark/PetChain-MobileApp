@@ -170,6 +170,25 @@ export async function shareCertificate(filePath: string): Promise<void> {
 }
 
 /**
+ * Writes a travel packing checklist document to local storage and returns its path.
+ * Output is plain text (no PDF renderer is bundled in the app yet); share it with shareCertificate.
+ */
+export async function generateTravelChecklistDocument(
+  fileBaseName: string,
+  lines: string[],
+): Promise<string> {
+  const safeBaseName = fileBaseName.replace(/[^a-zA-Z0-9-_]/g, '-');
+  const dir = FileSystem.documentDirectory ?? FileSystem.cacheDirectory ?? '';
+  const filePath = `${dir}${safeBaseName}.txt`;
+
+  await FileSystem.writeAsStringAsync(filePath, lines.join('\n'), {
+    encoding: FileSystem.EncodingType.UTF8,
+  });
+
+  return filePath;
+}
+
+/**
  * Anchor the certificate hash to Stellar blockchain.
  * Returns the transaction hash.
  */

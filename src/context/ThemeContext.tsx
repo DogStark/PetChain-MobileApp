@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useColorScheme } from 'react-native';
 
-import { darkTheme, darkOledTheme, lightTheme } from '../theme/colors';
+import { darkOledTheme, darkTheme, lightTheme, ThemeColors } from '../theme/colors';
 
 export type ThemeMode = 'light' | 'dark' | 'dark-oled' | 'system';
 export type ResolvedTheme = 'light' | 'dark' | 'dark-oled';
@@ -13,7 +13,7 @@ export interface ThemeState {
   theme: ResolvedTheme;
   mode: ThemeMode;
   isDark: boolean;
-  colors: typeof lightTheme;
+  colors: ThemeColors;
   setMode: (mode: ThemeMode) => Promise<void>;
 }
 

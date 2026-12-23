@@ -13,10 +13,31 @@ const server = new StellarSdk.Horizon.Server(
 );
 const networkPassphrase = Networks.TESTNET;
 
+// Base reserve per entry on Stellar (in XLM). A trustline adds one entry.
+const BASE_RESERVE_XLM = 0.5;
+
 export interface AssetProvenance {
   account: string;
   timestamp: string;
   type: string;
+}
+
+export class InsufficientReserveError extends Error {
+  requiredXLM: number;
+  availableXLM: number;
+  constructor(requiredXLM: number, availableXLM: number) {
+    super(
+      `Insufficient XLM balance for trustline reserve: required ${requiredXLM} XLM, available ${availableXLM} XLM`,
+    );
+    this.name = 'InsufficientReserveError';
+    this.requiredXLM = requiredXLM;
+    this.availableXLM = availableXLM;
+  }
+}
+
+function getNativeBalance(account: StellarSdk.Horizon.AccountResponse): number {
+  const native = account.balances.find((b) => b.asset_type === 'native');
+  return native ? parseFloat(native.balance) : 0;
 }
 
 export async function issuePetAsset(
@@ -29,6 +50,12 @@ export async function issuePetAsset(
   const assetCode = `PET${petId.substring(0, 9).toUpperCase()}`;
   const petAsset = new Asset(assetCode, issuerKeypair.publicKey());
   const account = await server.loadAccount(sourceKeypair.publicKey());
+
+  const availableXLM = getNativeBalance(account);
+  const requiredXLM = BASE_RESERVE_XLM;
+  if (availableXLM < requiredXLM) {
+    throw new InsufficientReserveError(requiredXLM, availableXLM);
+  }
 
   const tx = new TransactionBuilder(account, { fee: '100', networkPassphrase })
     .addOperation(Operation.changeTrust({ asset: petAsset, limit: '1' }))

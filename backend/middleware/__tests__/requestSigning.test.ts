@@ -22,12 +22,16 @@ function freshTimestamp() {
   return new Date().toISOString();
 }
 
+function uniqueNonce() {
+  return `nonce-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 describe('validateRequestSignature middleware', () => {
   it('passes with valid signature on POST', async () => {
     const app = makeApp();
     const body = JSON.stringify({ hello: 'world' });
     const ts = freshTimestamp();
-    const nonce = 'abc123nonce';
+    const nonce = uniqueNonce();
     const sig = sign(body, ts, nonce);
 
     const res = await request(app)
@@ -45,7 +49,7 @@ describe('validateRequestSignature middleware', () => {
   it('rejects replayed request with old timestamp', async () => {
     const app = makeApp();
     const oldTs = new Date(Date.now() - 6 * 60 * 1000).toISOString();
-    const nonce = 'nonce1';
+    const nonce = uniqueNonce();
     const body = '';
     const sig = sign(body, oldTs, nonce);
 
@@ -59,10 +63,39 @@ describe('validateRequestSignature middleware', () => {
     expect(res.body.error.code).toBe('REQUEST_REPLAY');
   });
 
+  it('rejects replayed request reusing a nonce with 409', async () => {
+    const app = makeApp();
+    const body = JSON.stringify({ hello: 'replay' });
+    const ts = freshTimestamp();
+    const nonce = uniqueNonce();
+    const sig = sign(body, ts, nonce);
+
+    const first = await request(app)
+      .post('/data')
+      .set('Content-Type', 'application/json')
+      .set('X-Request-Timestamp', ts)
+      .set('X-Request-Nonce', nonce)
+      .set('X-Request-Signature', sig)
+      .send(body);
+
+    expect(first.status).toBe(200);
+
+    const replay = await request(app)
+      .post('/data')
+      .set('Content-Type', 'application/json')
+      .set('X-Request-Timestamp', ts)
+      .set('X-Request-Nonce', nonce)
+      .set('X-Request-Signature', sig)
+      .send(body);
+
+    expect(replay.status).toBe(409);
+    expect(replay.body.error.code).toBe('NONCE_REPLAY');
+  });
+
   it('rejects tampered body', async () => {
     const app = makeApp();
     const ts = freshTimestamp();
-    const nonce = 'nonce2';
+    const nonce = uniqueNonce();
     // Sign original body but send different body
     const sig = sign(JSON.stringify({ original: true }), ts, nonce);
 
@@ -99,7 +132,7 @@ describe('validateRequestSignature middleware', () => {
     const res = await request(app)
       .get('/ping')
       .set('X-Request-Timestamp', ts)
-      .set('X-Request-Nonce', 'n')
+      .set('X-Request-Nonce', uniqueNonce())
       .set('X-Request-Signature', 'deadbeef');
     // key is null → pass through without validation
     expect(res.status).toBe(200);

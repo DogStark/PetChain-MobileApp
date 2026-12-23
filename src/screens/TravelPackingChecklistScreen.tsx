@@ -21,12 +21,92 @@ import {
   PackingChecklist,
   useTravelPackingChecklist,
 } from '../state/useTravelPackingChecklist';
+import {
+  CountryTravelRequirements,
+  getCountryRequirements,
+  getSupportedCountries,
+} from '../../backend/data/countryTravelRequirements';
+import { getVaccinationReminders } from '../services/vaccinationService';
+import {
+  DEFAULT_REMINDER_WINDOW_DAYS,
+  TravelDocument,
+  loadTravelDocumentReminders,
+} from '../services/travelDocumentExpiryService';
+import { generateTravelChecklistDocument, shareCertificate } from '../services/pdfService';
 
 export interface TravelPackingChecklistScreenProps {
   petId: string;
   tripName?: string;
   tripId?: string;
+  /** ISO date of departure. Used to flag travel documents that expire before the trip. */
+  tripDate?: string;
   onBack?: () => void;
+}
+
+const DAY_MS = 86_400_000;
+
+export interface RequirementChecklistItem {
+  id: string;
+  label: string;
+  mandatory: boolean;
+  checked: boolean;
+}
+
+/**
+ * Builds the destination-specific checklist. Vaccinations already administered
+ * (matched by vaccine name, case-insensitive) come back pre-checked.
+ */
+export function buildRequirementChecklist(
+  requirements: CountryTravelRequirements,
+  vaccinesOnRecord: string[],
+): RequirementChecklistItem[] {
+  const recorded = new Set(vaccinesOnRecord.map((name) => name.trim().toLowerCase()));
+
+  const vaccinations = requirements.vaccinations.map((vaccination) => ({
+    id: `vaccination:${vaccination.vaccineName}`,
+    label: vaccination.notes
+      ? `${vaccination.vaccineName} vaccination (${vaccination.notes})`
+      : `${vaccination.vaccineName} vaccination`,
+    mandatory: vaccination.mandatory,
+    checked: recorded.has(vaccination.vaccineName.trim().toLowerCase()),
+  }));
+
+  const healthChecks = requirements.healthChecks.map((check) => ({
+    id: `health:${check.checkType}`,
+    label: check.description,
+    mandatory: check.mandatory,
+    checked: false,
+  }));
+
+  const documents = requirements.documents.map((document) => ({
+    id: `document:${document.documentType}`,
+    label: document.description,
+    mandatory: document.mandatory,
+    checked: false,
+  }));
+
+  return [...vaccinations, ...healthChecks, ...documents];
+}
+
+/**
+ * One warning per travel document that expires before the trip date.
+ * Returns nothing when the trip date is missing or unparseable.
+ */
+export function getTravelDocumentExpiryWarnings(
+  documents: Pick<TravelDocument, 'title' | 'expiresAt'>[],
+  tripDate?: string,
+): string[] {
+  if (!tripDate) return [];
+  const tripTime = Date.parse(tripDate);
+  if (Number.isNaN(tripTime)) return [];
+
+  return documents.flatMap((document) => {
+    const expiresTime = Date.parse(document.expiresAt);
+    if (Number.isNaN(expiresTime) || expiresTime >= tripTime) return [];
+    return [
+      `${document.title} expires ${document.expiresAt.slice(0, 10)}, before your trip on ${tripDate.slice(0, 10)}`,
+    ];
+  });
 }
 
 const CATEGORY_ORDER: PackingCategory[] = ['food', 'records', 'medication', 'equipment'];
@@ -245,6 +325,7 @@ export default function TravelPackingChecklistScreen({
   petId,
   tripName,
   tripId,
+  tripDate,
   onBack,
 }: TravelPackingChecklistScreenProps) {
   const reducedMotion = useReducedMotion();
@@ -319,6 +400,114 @@ export default function TravelPackingChecklistScreen({
     },
     [checklist, removeItem, announce],
   );
+
+  const [countryCode, setCountryCode] = useState<string | null>(null);
+  const [vaccinesOnRecord, setVaccinesOnRecord] = useState<string[]>([]);
+  const [travelDocuments, setTravelDocuments] = useState<TravelDocument[]>([]);
+  const [requirementChecks, setRequirementChecks] = useState<Record<string, boolean>>({});
+
+  const countries = useMemo(() => getSupportedCountries(), []);
+
+  const requirements = useMemo(
+    () => (countryCode ? getCountryRequirements(countryCode) : undefined),
+    [countryCode],
+  );
+
+  const requirementRows = useMemo(() => {
+    if (!requirements) return [];
+    return buildRequirementChecklist(requirements, vaccinesOnRecord).map((item) => ({
+      ...item,
+      checked: requirementChecks[item.id] ?? item.checked,
+    }));
+  }, [requirements, vaccinesOnRecord, requirementChecks]);
+
+  const expiryWarnings = useMemo(
+    () => getTravelDocumentExpiryWarnings(travelDocuments, tripDate),
+    [travelDocuments, tripDate],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    // Reminders only include documents inside the reminder window, so widen it
+    // to cover the whole span up to departure.
+    const daysUntilTrip = tripDate ? Math.ceil((Date.parse(tripDate) - Date.now()) / DAY_MS) : NaN;
+    const windowDays = Number.isFinite(daysUntilTrip)
+      ? Math.max(DEFAULT_REMINDER_WINDOW_DAYS, daysUntilTrip)
+      : undefined;
+
+    void (async () => {
+      const [vaccinations, documents] = await Promise.allSettled([
+        getVaccinationReminders(petId),
+        loadTravelDocumentReminders(petId, { windowDays }),
+      ]);
+      if (cancelled) return;
+      setVaccinesOnRecord(
+        vaccinations.status === 'fulfilled'
+          ? vaccinations.value
+              .filter((reminder) => reminder.status === 'administered')
+              .map((reminder) => reminder.vaccineName)
+          : [],
+      );
+      setTravelDocuments(
+        documents.status === 'fulfilled'
+          ? documents.value.reminders.map((reminder) => reminder.document)
+          : [],
+      );
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [petId, tripDate]);
+
+  const handleSelectCountry = useCallback((code: string) => {
+    setCountryCode((current) => (current === code ? null : code));
+    setRequirementChecks({});
+  }, []);
+
+  const handleToggleRequirement = useCallback(
+    (item: RequirementChecklistItem) => {
+      const nextChecked = !item.checked;
+      setRequirementChecks((current) => ({ ...current, [item.id]: nextChecked }));
+      announce(`${item.label} ${nextChecked ? 'packed' : 'unpacked'}`);
+    },
+    [announce],
+  );
+
+  const handleExport = useCallback(async () => {
+    if (!requirements) return;
+    const lines = [
+      tripName ? `${tripName} packing` : 'Travel packing checklist',
+      `Destination: ${requirements.countryName}`,
+      tripDate ? `Trip date: ${tripDate.slice(0, 10)}` : 'Trip date: not set',
+      `Requirements last updated: ${requirements.lastUpdated}`,
+      '',
+      ...(expiryWarnings.length > 0
+        ? ['Document warnings:', ...expiryWarnings.map((warning) => `  ! ${warning}`), '']
+        : []),
+      'Required items:',
+      ...requirementRows.map(
+        (item) =>
+          `  [${item.checked ? 'x' : ' '}] ${item.label}${item.mandatory ? ' (mandatory)' : ''}`,
+      ),
+      '',
+      'Confirm requirements with official sources before travel.',
+      ...(requirements.officialReferenceUrl
+        ? [`Official reference: ${requirements.officialReferenceUrl}`]
+        : []),
+    ];
+
+    try {
+      const filePath = await generateTravelChecklistDocument(
+        `travel-checklist-${requirements.countryCode}-${Date.now()}`,
+        lines,
+      );
+      await shareCertificate(filePath);
+      announce('Checklist exported');
+    } catch {
+      announce('Could not export checklist');
+    }
+  }, [requirements, requirementRows, expiryWarnings, tripDate, tripName, announce]);
 
   const grouped = useMemo(() => {
     const map: Record<PackingCategory, PackingItem[]> = {
@@ -472,6 +661,77 @@ export default function TravelPackingChecklistScreen({
           />
         </View>
       ) : null}
+
+      <View style={styles.destination}>
+        <Text style={styles.destinationLabel} accessibilityRole="header">
+          Destination country
+        </Text>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chipRow}
+        >
+          {countries.map((country) => {
+            const selected = country.code === countryCode;
+            return (
+              <Pressable
+                key={country.code}
+                onPress={() => handleSelectCountry(country.code)}
+                accessibilityRole="button"
+                accessibilityLabel={`${country.name} destination`}
+                accessibilityState={{ selected }}
+                style={[styles.chip, selected && styles.chipSelected]}
+              >
+                <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                  {country.name}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+
+        {expiryWarnings.map((warning) => (
+          <Text key={warning} style={styles.warningText} accessibilityRole="alert">
+            ⚠ {warning}
+          </Text>
+        ))}
+
+        {requirements ? (
+          <ScrollView style={styles.requirementsScroll} nestedScrollEnabled>
+            <Text style={styles.sectionDescription}>
+              Required for {requirements.countryName}
+            </Text>
+            {requirementRows.map((item) => (
+              <Pressable
+                key={item.id}
+                onPress={() => handleToggleRequirement(item)}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: item.checked }}
+                accessibilityLabel={`${requirements.countryName} requirement: ${item.label}${
+                  item.mandatory ? ', mandatory' : ''
+                }, ${item.checked ? 'done' : 'not done'}`}
+                style={styles.checkboxRow}
+              >
+                <View style={[styles.checkbox, item.checked && styles.checkboxChecked]}>
+                  {item.checked ? <Text style={styles.checkmark}>✓</Text> : null}
+                </View>
+                <Text style={[styles.itemLabel, item.checked && styles.itemLabelChecked]}>
+                  {item.label}
+                  {item.mandatory ? ' (mandatory)' : ''}
+                </Text>
+              </Pressable>
+            ))}
+            <Pressable
+              onPress={() => void handleExport()}
+              accessibilityRole="button"
+              accessibilityLabel="Export checklist"
+              style={styles.exportButton}
+            >
+              <Text style={styles.addButtonText}>Export checklist</Text>
+            </Pressable>
+          </ScrollView>
+        ) : null}
+      </View>
 
       {pendingSync ? <SyncBanner message="Saving checklist changes…" /> : null}
       {isOffline && checklist ? (
@@ -668,6 +928,61 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '600',
+  },
+  destination: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+  },
+  destinationLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#1C1C1E',
+    marginBottom: 6,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingBottom: 8,
+  },
+  chip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#C7C7CC',
+    minHeight: 36,
+    justifyContent: 'center',
+  },
+  chipSelected: {
+    backgroundColor: '#0A84FF',
+    borderColor: '#0A84FF',
+  },
+  chipText: {
+    fontSize: 14,
+    color: '#1C1C1E',
+  },
+  chipTextSelected: {
+    color: '#FFFFFF',
+    fontWeight: '600',
+  },
+  warningText: {
+    fontSize: 14,
+    color: '#B45309',
+    marginBottom: 6,
+  },
+  requirementsScroll: {
+    maxHeight: 260,
+  },
+  exportButton: {
+    backgroundColor: '#0A84FF',
+    borderRadius: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    minHeight: 44,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginTop: 12,
+    marginBottom: 8,
   },
   centered: {
     flex: 1,

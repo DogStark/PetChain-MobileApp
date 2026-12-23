@@ -13,7 +13,7 @@
 export const SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 
 /** How many ms before expiry to start the warning countdown. */
-export const WARNING_BEFORE_EXPIRY_MS = 2 * 60 * 1000; // 2 minutes
+export const WARNING_BEFORE_EXPIRY_MS = 60 * 1000; // 60 seconds
 
 export interface SessionTimeoutWarningPayload {
   /** Seconds remaining until auto-logout. */
@@ -61,6 +61,14 @@ export class InactivityTracker {
     this.warningTimer = setTimeout(() => {
       this._startWarningCountdown();
     }, warningAt);
+  }
+
+  /**
+   * Extend the session by resetting the inactivity timer.
+   * Intended for the "Extend Session" action on the timeout warning modal.
+   */
+  extendSession(): void {
+    this.reset();
   }
 
   /** Clear all timers (call when the session ends). */

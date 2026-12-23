@@ -12,6 +12,7 @@
  *   BACKUP_FILES_DIR      — Local user-files directory to back up incrementally
  *   PAGERDUTY_ROUTING_KEY — PagerDuty Events API v2 routing key for alerts
  *   BACKUP_TEMP_DIR       — Temp directory for dump files (default: /tmp)
+ *   HIPAA_AUDIT_RETENTION_YEARS — Years to retain HIPAA audit logs (default: 7)
  */
 
 import { execFile } from 'child_process';
@@ -38,6 +39,8 @@ const RETENTION_DAYS = Number(process.env.BACKUP_RETENTION_DAYS) || 30;
 const FILES_DIR = process.env.BACKUP_FILES_DIR || '';
 const TEMP_DIR = process.env.BACKUP_TEMP_DIR || '/tmp';
 const PAGERDUTY_KEY = process.env.PAGERDUTY_ROUTING_KEY || '';
+const HIPAA_AUDIT_RETENTION_YEARS = Number(process.env.HIPAA_AUDIT_RETENTION_YEARS) || 7;
+const HIPAA_AUDIT_ARCHIVE_PREFIX = `${S3_PREFIX}/hipaa-audit-archive`;
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -48,6 +51,14 @@ export interface BackupResult {
   dbSizeBytes: number;
   filesBackedUp: number;
   verified: boolean;
+}
+
+export interface AuditArchivalResult {
+  cutoffDate: string;
+  archiveKey: string;
+  archivedCount: number;
+  purgedCount: number;
+  skipped: boolean;
 }
 
 // ─── S3 client (dynamic require — @aws-sdk/client-s3 optional peer dep) ──────
@@ -175,6 +186,112 @@ export function gzipFile(src: string, dest: string): Promise<void> {
   });
 }
 
+// ─── HIPAA audit log retention & archival ─────────────────────────────────────
+
+/**
+ * Returns the retention cutoff date for HIPAA audit logs. Logs older than this
+ * date are eligible for archival to cold storage and subsequent purge.
+ */
+export function getAuditRetentionCutoff(now: Date = new Date()): Date {
+  const cutoff = new Date(now.getTime());
+  cutoff.setUTCFullYear(cutoff.getUTCFullYear() - HIPAA_AUDIT_RETENTION_YEARS);
+  return cutoff;
+}
+
+/**
+ * Archives HIPAA audit logs older than the retention window to a compressed
+ * (gzip) JSON file in S3, then purges them from the primary table.
+ *
+ * Idempotent: the archive key is derived from the cutoff date, so re-running
+ * the job for the same window overwrites the same object and only purges rows
+ * that still exist. If no rows are eligible, nothing is uploaded or deleted.
+ */
+export async function archiveAndPurgeAuditLogs(
+  now: Date = new Date(),
+): Promise<AuditArchivalResult> {
+  const cutoff = getAuditRetentionCutoff(now);
+  const cutoffDate = cutoff.toISOString();
+  const archiveKey = `${HIPAA_AUDIT_ARCHIVE_PREFIX}/audit-logs-${cutoffDate.slice(0, 10)}.json.gz`;
+
+  const url = new URL(DATABASE_URL);
+  const env = { ...process.env, PGPASSWORD: url.password };
+  const psqlArgs = [
+    `--host=${url.hostname}`,
+    `--port=${url.port || '5432'}`,
+    `--username=${url.username}`,
+    `--dbname=${url.pathname.slice(1)}`,
+    '--no-psqlrc',
+    '--tuples-only',
+    '--no-align',
+  ];
+
+  // 1. Export eligible rows as JSON.
+  const { stdout: exported } = await execFileAsync(
+    'psql',
+    [
+      ...psqlArgs,
+      '-c',
+      `SELECT COALESCE(json_agg(t), '[]'::json) FROM audit_logs t WHERE created_at < '${cutoffDate}'::timestamptz`,
+    ],
+    { env },
+  );
+
+  const rows = JSON.parse(exported.trim() || '[]') as unknown[];
+  if (rows.length === 0) {
+    logger.info(`[hipaa-audit] No audit logs older than ${cutoffDate}; skipping archival.`);
+    return { cutoffDate, archiveKey, archivedCount: 0, purgedCount: 0, skipped: true };
+  }
+
+  // 2. Compress and upload to cold storage before deletion.
+  const tmpJson = path.join(TEMP_DIR, `hipaa-audit-${Date.now()}.json`);
+  const tmpGz = `${tmpJson}.gz`;
+  try {
+    await import('fs/promises').then((fs) => fs.writeFile(tmpJson, exported.trim(), 'utf8'));
+    await gzipFile(tmpJson, tmpGz);
+    const compressed = await import('fs/promises').then((fs) => fs.readFile(tmpGz));
+    await s3PutObject(archiveKey, compressed, 'application/gzip');
+  } finally {
+    await unlink(tmpJson).catch(() => undefined);
+    await unlink(tmpGz).catch(() => undefined);
+  }
+
+  // 3. Purge archived rows from the primary table.
+  const { stdout: purgedOut } = await execFileAsync(
+    'psql',
+    [
+      ...psqlArgs,
+      '-c',
+      `DELETE FROM audit_logs WHERE created_at < '${cutoffDate}'::timestamptz RETURNING id`,
+    ],
+    { env },
+  );
+  const purgedCount = purgedOut.trim() ? purgedOut.trim().split('\n').length : 0;
+
+  logger.info(
+    `[hipaa-audit] Archived ${rows.length} audit logs to ${archiveKey} and purged ${purgedCount} rows.`,
+  );
+
+  return { cutoffDate, archiveKey, archivedCount: rows.length, purgedCount, skipped: false };
+}
+
+/**
+ * Weekly scheduler for the HIPAA audit archival job. Runs immediately on start
+ * and then every 7 days. Returns a stop function for graceful shutdown.
+ */
+export function scheduleWeeklyAuditArchival(
+  intervalMs: number = 7 * 24 * 60 * 60 * 1000,
+): () => void {
+  const run = () => {
+    archiveAndPurgeAuditLogs().catch((err) => {
+      logger.error('[hipaa-audit] Archival job failed:', err);
+    });
+  };
+  run();
+  const timer = setInterval(run, intervalMs);
+  if (typeof timer.unref === 'function') timer.unref();
+  return () => clearInterval(timer);
+}
+
 // ─── Incremental file backup ──────────────────────────────────────────────────
 
 async function listLocalFiles(dir: string): Promise<string[]> {
@@ -233,190 +350,123 @@ export async function backupFiles(filesDir: string, s3Prefix: string): Promise<n
         Bucket: S3_BUCKET,
         Key: s3Key,
         Body: fileBuffer,
+        ContentType: 'application/octet-stream',
         Metadata: { sha256: localChecksum },
       }),
     );
-    count++;
+    count += 1;
   }
 
   return count;
 }
 
-// ─── Retention enforcement ────────────────────────────────────────────────────
+// ─── Retention cleanup ────────────────────────────────────────────────────────
 
-export async function enforceRetention(prefix: string): Promise<number> {
-  const cutoff = Date.now() - RETENTION_DAYS * 24 * 60 * 60 * 1000;
+export async function pruneOldBackups(prefix: string, retentionDays: number): Promise<number> {
+  const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
   const objects = await s3ListObjects(prefix);
   let deleted = 0;
-
   for (const obj of objects) {
     if (obj.LastModified.getTime() < cutoff) {
       await s3DeleteObject(obj.Key);
-      deleted++;
+      deleted += 1;
     }
   }
-
   return deleted;
 }
 
 // ─── Verification ─────────────────────────────────────────────────────────────
 
-export async function verifyBackup(s3Key: string, expectedChecksum: string): Promise<boolean> {
-  const data = await s3GetObject(s3Key);
-  const actual = sha256Buffer(data);
-  return actual === expectedChecksum;
+export async function verifyBackup(key: string, expectedChecksum: string): Promise<boolean> {
+  const buf = await s3GetObject(key);
+  return sha256Buffer(buf) === expectedChecksum;
 }
 
-// ─── PagerDuty alert ──────────────────────────────────────────────────────────
+// ─── Alerting ─────────────────────────────────────────────────────────────────
 
-export async function sendAlert(summary: string, details: Record<string, unknown>): Promise<void> {
-  if (!PAGERDUTY_KEY) {
-    logger.warn('[backup] PAGERDUTY_ROUTING_KEY not set — alert suppressed', { summary });
-    return;
-  }
-
+function sendPagerDutyAlert(summary: string, severity: 'error' | 'warning' = 'error'): void {
+  if (!PAGERDUTY_KEY) return;
   const payload = JSON.stringify({
     routing_key: PAGERDUTY_KEY,
     event_action: 'trigger',
     payload: {
       summary,
-      severity: 'critical',
+      severity,
       source: 'petchain-backup',
-      custom_details: details,
     },
   });
-
-  await new Promise<void>((resolve, reject) => {
-    const req = https.request(
-      {
-        hostname: 'events.pagerduty.com',
-        path: '/v2/enqueue',
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(payload),
-        },
+  const req = https.request(
+    {
+      hostname: 'events.pagerduty.com',
+      path: '/v2/enqueue',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
       },
-      (res) => {
-        res.resume();
-        res.on('end', resolve);
-      },
-    );
-    req.on('error', reject);
-    req.write(payload);
-    req.end();
-  });
+    },
+    (res) => {
+      res.resume();
+    },
+  );
+  req.on('error', (err) => logger.error('[backup] PagerDuty alert failed:', err));
+  req.write(payload);
+  req.end();
 }
 
-// ─── Retry helper ─────────────────────────────────────────────────────────────
-
-async function withRetry<T>(fn: () => Promise<T>, attempts = 3, delayMs = 5000): Promise<T> {
-  let lastErr: unknown;
-  for (let i = 0; i < attempts; i++) {
-    try {
-      return await fn();
-    } catch (err) {
-      lastErr = err;
-      if (i < attempts - 1) await new Promise((r) => setTimeout(r, delayMs * (i + 1)));
-    }
-  }
-  throw lastErr;
-}
-
-// ─── Main backup procedure ────────────────────────────────────────────────────
+// ─── Main backup flow ─────────────────────────────────────────────────────────
 
 export async function runBackup(): Promise<BackupResult> {
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dumpPath = path.join(TEMP_DIR, `petchain-${timestamp}.dump`);
   const gzPath = `${dumpPath}.gz`;
-
-  logger.info('[backup] Starting backup', { timestamp });
+  const dbKey = `${S3_PREFIX}/db/petchain-${timestamp}.dump.gz`;
 
   try {
-    // 1. pg_dump
-    logger.info('[backup] Running pg_dump');
-    await withRetry(() => dumpDatabase(dumpPath));
-
-    // 2. Compress
+    await dumpDatabase(dumpPath);
     await gzipFile(dumpPath, gzPath);
-    await unlink(dumpPath);
 
-    // 3. Checksum
-    const checksum = await sha256File(gzPath);
-    const sizeBytes = statSync(gzPath).size;
+    const compressed = await import('fs/promises').then((fs) => fs.readFile(gzPath));
+    const dbChecksum = sha256Buffer(compressed);
+    const dbSizeBytes = statSync(gzPath).size;
 
-    // 4. Upload DB backup
-    const dbKey = `${S3_PREFIX}/db/${timestamp}.dump.gz`;
-    const gzBuffer = await import('fs/promises').then((fs) => fs.readFile(gzPath));
-    await withRetry(() => s3PutObject(dbKey, gzBuffer));
+    await s3PutObject(dbKey, compressed, 'application/gzip');
 
-    // 5. Upload checksum manifest
-    const manifest = JSON.stringify({ key: dbKey, sha256: checksum, sizeBytes, timestamp });
-    await s3PutObject(
-      `${S3_PREFIX}/db/${timestamp}.manifest.json`,
-      Buffer.from(manifest),
-      'application/json',
-    );
-
-    // 6. Verify
-    logger.info('[backup] Verifying backup integrity');
-    const verified = await withRetry(() => verifyBackup(dbKey, checksum));
+    const verified = await verifyBackup(dbKey, dbChecksum);
     if (!verified) {
-      throw new Error(`Checksum mismatch after upload for key: ${dbKey}`);
+      throw new Error(`Backup verification failed for ${dbKey}`);
     }
 
-    // 7. Incremental file backup
-    const filesPrefix = `${S3_PREFIX}/files`;
-    const filesBackedUp = FILES_DIR
-      ? await withRetry(() => backupFiles(FILES_DIR, filesPrefix))
-      : 0;
+    const filesBackedUp = await backupFiles(FILES_DIR, `${S3_PREFIX}/files`);
+    await pruneOldBackups(`${S3_PREFIX}/db`, RETENTION_DAYS);
 
-    // 8. Retention
-    const deleted = await enforceRetention(`${S3_PREFIX}/db/`);
-    logger.info('[backup] Retention cleanup', { deleted });
-
-    // 9. Cleanup temp
-    await unlink(gzPath);
-
-    const result: BackupResult = {
+    return {
       timestamp,
       dbKey,
-      dbChecksum: checksum,
-      dbSizeBytes: sizeBytes,
+      dbChecksum,
+      dbSizeBytes,
       filesBackedUp,
       verified,
     };
-    logger.info('[backup] Backup completed successfully', result);
-    return result;
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    logger.error('[backup] Backup failed', { error: message });
-
-    await sendAlert('PetChain backup failed', { error: message, timestamp }).catch(() => {});
-
-    // Cleanup temp files on failure
-    for (const p of [dumpPath, gzPath]) {
-      try {
-        await unlink(p);
-      } catch {
-        /* ignore */
-      }
-    }
-
+    sendPagerDutyAlert(`PetChain backup failed: ${(err as Error).message}`);
     throw err;
+  } finally {
+    await unlink(dumpPath).catch(() => undefined);
+    await unlink(gzPath).catch(() => undefined);
   }
 }
 
-// ─── CLI entry point ──────────────────────────────────────────────────────────
+// ─── CLI entrypoint ───────────────────────────────────────────────────────────
 
 if (require.main === module) {
   runBackup()
-    .then((r) => {
-      console.log(JSON.stringify(r, null, 2));
+    .then((result) => {
+      logger.info('[backup] Completed:', result);
       process.exit(0);
     })
     .catch((err) => {
-      console.error(err instanceof Error ? err.message : err);
+      logger.error('[backup] Failed:', err);
       process.exit(1);
     });
 }

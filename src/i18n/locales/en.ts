@@ -16,14 +16,6 @@ export default {
     uploadCancelled: 'Upload was cancelled.',
     uploadFailed: 'Upload failed. Please check your connection and try again.',
   },
-    save: 'Save',
-    cancel: 'Cancel',
-    error: 'Error',
-    success: 'Success',
-    logout: 'Log Out',
-    logoutConfirmTitle: 'Log Out',
-    logoutConfirmMessage: 'Are you sure you want to log out?',
-  },
   settings: {
     title: 'Settings',
     profile: 'Profile',
@@ -95,7 +87,8 @@ export default {
     exportDraftsAndLogout: 'Export and sign out',
     retryExportPermission: 'Retry export permission',
     continueWithoutExport: 'Sign out without export',
-    logoutDraftWarning: 'Signing out clears local drafts and unsynchronized changes from this device.',
+    logoutDraftWarning:
+      'Signing out clears local drafts and unsynchronized changes from this device.',
     exportReady: 'Your encrypted export is ready to save.',
     draftsChangedSinceExport:
       'Local work changed after the export was created. Export the latest copy or explicitly sign out and clear it.',
@@ -151,8 +144,13 @@ export default {
     error_SEQUENCE_INVALID: 'Sequence number is invalid. The request may have been replayed.',
     error_PAYLOAD_ALTERED: 'Payload has been altered. This request cannot be trusted.',
     error_MISSING_FIELDS: 'Request is missing required fields.',
+    error_REPLAY_DETECTED:
+      'Replay detected. This co-sign request was already submitted on this device.',
+    error_REPLAY_GUARD_UNAVAILABLE:
+      'Replay protection is unavailable. This request cannot be signed right now.',
     dismissInvalid: 'Dismiss',
     approveError: 'Failed to approve transaction. Please try again.',
+    alreadySubmitted: 'This transaction was already submitted from this device.',
     screenLabel: 'Pending Co-Sign Screen',
     verificationFailed: 'Verification failed: %{error}',
   },

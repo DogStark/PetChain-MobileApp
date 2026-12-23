@@ -15,7 +15,7 @@ Header row is required. Columns (order-insensitive, case-insensitive):
 
 Behavior:
 
-- All rows are validated before final import. Invalid rows are skipped and reported with row number, field, and message.
+- Every data row is validated independently. Invalid rows are skipped and reported in `errors` as `{ row, field, error }`, where `row` is the 1-based data row number (the header is not counted; a missing required column is reported as `row: 0`).
 - Partial imports are supported: valid rows are imported while invalid rows are skipped.
 - All successfully imported records are anchored to the Stellar blockchain in a single batch transaction. The API returns the batch transaction hash.
 
@@ -29,4 +29,5 @@ p-demo-1,v-demo-1,checkup,2026-06-02,General exam,,Healthy,
 
 API:
 
-- POST `/api/v1/import/csv` — JSON body `{ "csv": "..." }` returns import result with `imported`, `skipped`, `errors`, and `txHashes`.
+- POST `/api/v1/import/csv` — JSON body `{ "csv": "..." }` returns import result with `totalRows`, `imported`, `skipped`, `errors` (`{ row, field, error }[]`), and `txHashes`.
+- `totalRows` = `imported` + `skipped`.

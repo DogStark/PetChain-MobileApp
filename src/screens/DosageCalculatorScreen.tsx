@@ -268,7 +268,7 @@ const DosageCalculatorScreen: React.FC = () => {
 
   const renderSpeciesSelector = () => (
     <View style={styles.section}>
-      <Text style={styles.sectionTitle}>Species</Text>
+      <Text maxFontSizeMultiplier={2} style={styles.sectionTitle}>Species</Text>
       <View style={styles.chipRow}>
         {SPECIES_OPTIONS.map(({ label, value }) => (
           <TouchableOpacity
@@ -278,7 +278,7 @@ const DosageCalculatorScreen: React.FC = () => {
             accessibilityRole="radio"
             accessibilityState={{ selected: species === value }}
           >
-            <Text style={[styles.chipText, species === value && styles.chipTextActive]}>
+            <Text maxFontSizeMultiplier={2} style={[styles.chipText, species === value && styles.chipTextActive]}>
               {label}
             </Text>
           </TouchableOpacity>
@@ -289,9 +289,9 @@ const DosageCalculatorScreen: React.FC = () => {
 
   const renderDrugSelector = () => (
     <View style={styles.section}>
-      <Text style={styles.sectionTitle}>Medication</Text>
+      <Text maxFontSizeMultiplier={2} style={styles.sectionTitle}>Medication</Text>
       {availableDrugs.length === 0 ? (
-        <Text style={styles.emptyText}>No vet-verified drugs available for {species}.</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.emptyText}>No vet-verified drugs available for {species}.</Text>
       ) : (
         availableDrugs.map((drug) => (
           <TouchableOpacity
@@ -301,10 +301,10 @@ const DosageCalculatorScreen: React.FC = () => {
             accessibilityRole="radio"
             accessibilityState={{ selected: selectedDrugId === drug.id }}
           >
-            <Text style={[styles.drugName, selectedDrugId === drug.id && styles.drugNameActive]}>
+            <Text maxFontSizeMultiplier={2} style={[styles.drugName, selectedDrugId === drug.id && styles.drugNameActive]}>
               {drug.name}
             </Text>
-            <Text style={styles.drugClass}>{drug.drugClass}</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.drugClass}>{drug.drugClass}</Text>
           </TouchableOpacity>
         ))
       )}
@@ -315,9 +315,9 @@ const DosageCalculatorScreen: React.FC = () => {
     if (warnings.length === 0) return null;
     return (
       <View style={styles.warningBox}>
-        <Text style={styles.warningTitle}>{title}</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.warningTitle}>{title}</Text>
         {warnings.map((w, i) => (
-          <Text key={i} style={styles.warningText}>
+          <Text key={i} maxFontSizeMultiplier={2} style={styles.warningText}>
             {'•'} {w}
           </Text>
         ))}
@@ -327,10 +327,11 @@ const DosageCalculatorScreen: React.FC = () => {
 
   const renderInputs = () => (
     <View style={styles.section}>
-      <Text style={styles.sectionTitle}>Parameters</Text>
+      <Text maxFontSizeMultiplier={2} style={styles.sectionTitle}>Parameters</Text>
       <View style={styles.inputRow}>
-        <Text style={styles.inputLabel}>Weight (kg)</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.inputLabel}>Weight (kg)</Text>
         <TextInput
+          maxFontSizeMultiplier={2}
           style={styles.input}
           keyboardType="decimal-pad"
           placeholder="e.g. 10.5"
@@ -340,8 +341,9 @@ const DosageCalculatorScreen: React.FC = () => {
         />
       </View>
       <View style={styles.inputRow}>
-        <Text style={styles.inputLabel}>Dose (mg/kg)</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.inputLabel}>Dose (mg/kg)</Text>
         <TextInput
+          maxFontSizeMultiplier={2}
           style={styles.input}
           keyboardType="decimal-pad"
           placeholder="e.g. 10"
@@ -351,7 +353,7 @@ const DosageCalculatorScreen: React.FC = () => {
         />
       </View>
       <View style={styles.inputRow}>
-        <Text style={styles.inputLabel}>Output unit</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.inputLabel}>Output unit</Text>
         <View style={styles.chipRow}>
           {UNIT_OPTIONS.map(({ label, value }) => (
             <TouchableOpacity
@@ -361,7 +363,7 @@ const DosageCalculatorScreen: React.FC = () => {
               accessibilityRole="radio"
               accessibilityState={{ selected: targetUnit === value }}
             >
-              <Text style={[styles.chipText, targetUnit === value && styles.chipTextActive]}>
+              <Text maxFontSizeMultiplier={2} style={[styles.chipText, targetUnit === value && styles.chipTextActive]}>
                 {label}
               </Text>
             </TouchableOpacity>
@@ -376,19 +378,19 @@ const DosageCalculatorScreen: React.FC = () => {
     const safetyColor = SAFETY_COLORS[result.safetyLevel];
     return (
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Calculated Dose</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.sectionTitle}>Calculated Dose</Text>
         <View style={[styles.resultCard, { borderLeftColor: safetyColor }]}>
-          <Text style={styles.resultDose}>
+          <Text maxFontSizeMultiplier={2} style={styles.resultDose}>
             {result.dose} {result.unit}
           </Text>
-          <Text style={styles.resultMg}>({result.doseInMg} mg total)</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.resultMg}>({result.doseInMg} mg total)</Text>
           {result.rangeMin !== undefined && result.rangeMax !== undefined && (
-            <Text style={styles.resultRange}>
+            <Text maxFontSizeMultiplier={2} style={styles.resultRange}>
               Safe range: {result.rangeMin}–{result.rangeMax} {result.unit}
             </Text>
           )}
           <View style={[styles.safetyBadge, { backgroundColor: safetyColor }]}>
-            <Text style={styles.safetyBadgeText}>{SAFETY_LABELS[result.safetyLevel]}</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.safetyBadgeText}>{SAFETY_LABELS[result.safetyLevel]}</Text>
           </View>
         </View>
 
@@ -396,22 +398,22 @@ const DosageCalculatorScreen: React.FC = () => {
 
         {pendingApprovalRequest && (
           <View style={styles.pendingApprovalBadge}>
-            <Text style={styles.pendingApprovalTitle}>⏳ Pending Vet Review</Text>
-            <Text style={styles.pendingApprovalText}>
+            <Text maxFontSizeMultiplier={2} style={styles.pendingApprovalTitle}>⏳ Pending Vet Review</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.pendingApprovalText}>
               Request sent to veterinarian on{' '}
               {new Date(pendingApprovalRequest.requestedAt).toLocaleDateString()}
             </Text>
-            <Text style={styles.pendingApprovalText}>Request ID: {pendingApprovalRequest.id}</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.pendingApprovalText}>Request ID: {pendingApprovalRequest.id}</Text>
           </View>
         )}
 
         {confirmedOverride && (
           <View style={styles.overrideConfirmed}>
-            <Text style={styles.overrideConfirmedTitle}>Vet Override Active</Text>
-            <Text style={styles.overrideConfirmedText}>
+            <Text maxFontSizeMultiplier={2} style={styles.overrideConfirmedTitle}>Vet Override Active</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.overrideConfirmedText}>
               Override dose: {confirmedOverride.dose} {confirmedOverride.unit}
             </Text>
-            <Text style={styles.overrideConfirmedText}>
+            <Text maxFontSizeMultiplier={2} style={styles.overrideConfirmedText}>
               Justification: {confirmedOverride.justification}
             </Text>
           </View>
@@ -428,7 +430,7 @@ const DosageCalculatorScreen: React.FC = () => {
               accessibilityRole="button"
               accessibilityLabel="Open vet override dialog"
             >
-              <Text style={styles.overrideBtnText}>Vet Override</Text>
+              <Text maxFontSizeMultiplier={2} style={styles.overrideBtnText}>Vet Override</Text>
             </TouchableOpacity>
           </View>
         )}
@@ -440,7 +442,7 @@ const DosageCalculatorScreen: React.FC = () => {
             accessibilityRole="button"
             accessibilityLabel="Request vet approval for this dosage"
           >
-            <Text style={styles.requestApprovalBtnText}>📋 Request Vet Approval</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.requestApprovalBtnText}>📋 Request Vet Approval</Text>
           </TouchableOpacity>
         )}
 
@@ -451,7 +453,7 @@ const DosageCalculatorScreen: React.FC = () => {
           accessibilityRole="text"
           accessibilityLabel={result.vetDisclaimer}
         >
-          <Text style={styles.vetDisclaimerText}>{result.vetDisclaimer}</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.vetDisclaimerText}>{result.vetDisclaimer}</Text>
         </View>
       </View>
     );
@@ -466,14 +468,15 @@ const DosageCalculatorScreen: React.FC = () => {
     >
       <View style={styles.modalOverlay}>
         <ScrollView style={styles.modalContent}>
-          <Text style={styles.modalTitle}>Vet Override</Text>
-          <Text style={styles.modalSubtitle}>
+          <Text maxFontSizeMultiplier={2} style={styles.modalTitle}>Vet Override</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.modalSubtitle}>
             Document your clinical justification to override the calculated dose. This action is
             logged for audit purposes.
           </Text>
 
-          <Text style={styles.inputLabel}>Override Dose</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.inputLabel}>Override Dose</Text>
           <TextInput
+            maxFontSizeMultiplier={2}
             style={styles.input}
             keyboardType="decimal-pad"
             placeholder="Dose amount"
@@ -489,6 +492,7 @@ const DosageCalculatorScreen: React.FC = () => {
                 onPress={() => setVetOverride((prev) => ({ ...prev, unit: value }))}
               >
                 <Text
+                  maxFontSizeMultiplier={2}
                   style={[styles.chipText, vetOverride.unit === value && styles.chipTextActive]}
                 >
                   {label}
@@ -497,8 +501,9 @@ const DosageCalculatorScreen: React.FC = () => {
             ))}
           </View>
 
-          <Text style={styles.inputLabel}>Clinical Justification *</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.inputLabel}>Clinical Justification *</Text>
           <TextInput
+            maxFontSizeMultiplier={2}
             style={[styles.input, styles.textArea]}
             placeholder="Provide detailed clinical justification for this dose override..."
             multiline
@@ -510,10 +515,10 @@ const DosageCalculatorScreen: React.FC = () => {
 
           <View style={styles.modalActions}>
             <TouchableOpacity style={styles.cancelBtn} onPress={() => setVetOverrideVisible(false)}>
-              <Text style={styles.cancelBtnText}>Cancel</Text>
+              <Text maxFontSizeMultiplier={2} style={styles.cancelBtnText}>Cancel</Text>
             </TouchableOpacity>
             <TouchableOpacity style={styles.saveBtn} onPress={handleVetOverrideSubmit}>
-              <Text style={styles.saveBtnText}>Confirm Override</Text>
+              <Text maxFontSizeMultiplier={2} style={styles.saveBtnText}>Confirm Override</Text>
             </TouchableOpacity>
           </View>
         </ScrollView>
@@ -530,14 +535,15 @@ const DosageCalculatorScreen: React.FC = () => {
     >
       <View style={styles.modalOverlay}>
         <ScrollView style={styles.modalContent}>
-          <Text style={styles.modalTitle}>Request Vet Approval</Text>
-          <Text style={styles.modalSubtitle}>
+          <Text maxFontSizeMultiplier={2} style={styles.modalTitle}>Request Vet Approval</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.modalSubtitle}>
             Send this dosage calculation to your veterinarian for review and approval before adding
             it to the medication schedule.
           </Text>
 
-          <Text style={styles.inputLabel}>Pet ID *</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.inputLabel}>Pet ID *</Text>
           <TextInput
+            maxFontSizeMultiplier={2}
             style={styles.input}
             placeholder="Enter pet ID"
             value={approvalData.petId}
@@ -545,8 +551,9 @@ const DosageCalculatorScreen: React.FC = () => {
             accessibilityLabel="Pet ID"
           />
 
-          <Text style={styles.inputLabel}>Pet Name *</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.inputLabel}>Pet Name *</Text>
           <TextInput
+            maxFontSizeMultiplier={2}
             style={styles.input}
             placeholder="Enter pet name"
             value={approvalData.petName}
@@ -554,8 +561,9 @@ const DosageCalculatorScreen: React.FC = () => {
             accessibilityLabel="Pet name"
           />
 
-          <Text style={styles.inputLabel}>Veterinarian ID *</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.inputLabel}>Veterinarian ID *</Text>
           <TextInput
+            maxFontSizeMultiplier={2}
             style={styles.input}
             placeholder="Enter vet ID"
             value={approvalData.vetId}
@@ -563,8 +571,9 @@ const DosageCalculatorScreen: React.FC = () => {
             accessibilityLabel="Veterinarian ID"
           />
 
-          <Text style={styles.inputLabel}>Frequency (hours between doses)</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.inputLabel}>Frequency (hours between doses)</Text>
           <TextInput
+            maxFontSizeMultiplier={2}
             style={styles.input}
             keyboardType="numeric"
             placeholder="e.g. 12"
@@ -575,8 +584,9 @@ const DosageCalculatorScreen: React.FC = () => {
             accessibilityLabel="Medication frequency in hours"
           />
 
-          <Text style={styles.inputLabel}>Additional Instructions</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.inputLabel}>Additional Instructions</Text>
           <TextInput
+            maxFontSizeMultiplier={2}
             style={[styles.input, styles.textArea]}
             placeholder="Any special instructions..."
             multiline
@@ -592,14 +602,14 @@ const DosageCalculatorScreen: React.FC = () => {
               onPress={() => setApprovalModalVisible(false)}
               disabled={isSubmittingApproval}
             >
-              <Text style={styles.cancelBtnText}>Cancel</Text>
+              <Text maxFontSizeMultiplier={2} style={styles.cancelBtnText}>Cancel</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.saveBtn, isSubmittingApproval && styles.saveBtnDisabled]}
               onPress={handleSubmitApprovalRequest}
               disabled={isSubmittingApproval}
             >
-              <Text style={styles.saveBtnText}>
+              <Text maxFontSizeMultiplier={2} style={styles.saveBtnText}>
                 {isSubmittingApproval ? 'Sending...' : 'Send Request'}
               </Text>
             </TouchableOpacity>
@@ -612,8 +622,8 @@ const DosageCalculatorScreen: React.FC = () => {
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Dosage Calculator</Text>
-        <Text style={styles.headerSubtitle}>Weight-based medication dosing</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.headerTitle}>Dosage Calculator</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.headerSubtitle}>Weight-based medication dosing</Text>
       </View>
 
       {renderSpeciesSelector()}
@@ -627,7 +637,7 @@ const DosageCalculatorScreen: React.FC = () => {
         accessibilityRole="button"
         accessibilityLabel="Calculate dose"
       >
-        <Text style={styles.calculateBtnText}>Calculate Dose</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.calculateBtnText}>Calculate Dose</Text>
       </TouchableOpacity>
 
       {renderResult()}
