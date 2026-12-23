@@ -26,6 +26,12 @@ interface EndpointDef {
   security: boolean;
 }
 
+interface SchemaSnapshot {
+  version: string;
+  endpoints: Record<string, { method: string; path: string; hasBody: boolean }>;
+  schemas: Record<string, Record<string, string>>;
+}
+
 // ─── Extract endpoints from spec ─────────────────────────────────────────────
 
 function extractEndpoints(spec: Record<string, unknown>): EndpointDef[] {
@@ -55,6 +61,79 @@ function extractEndpoints(spec: Record<string, unknown>): EndpointDef[] {
   }
 
   return endpoints;
+}
+
+// ─── Breaking-change detection ────────────────────────────────────────────────
+
+function resolveType(schema: Record<string, unknown> | undefined): string {
+  if (!schema) return 'unknown';
+  if (schema.$ref) return String(schema.$ref);
+  if (schema.type === 'array') {
+    return `array<${resolveType(schema.items as Record<string, unknown> | undefined)}>`;
+  }
+  return String(schema.type ?? 'unknown');
+}
+
+function buildSnapshot(spec: Record<string, unknown>, endpoints: EndpointDef[]): SchemaSnapshot {
+  const info = (spec.info as Record<string, unknown>) || {};
+  const version = String(info.version ?? '0.0.0');
+
+  const endpointMap: SchemaSnapshot['endpoints'] = {};
+  for (const e of endpoints) {
+    endpointMap[e.operationId] = { method: e.method, path: e.path, hasBody: e.hasBody };
+  }
+
+  const schemas: SchemaSnapshot['schemas'] = {};
+  const components = (spec.components as Record<string, unknown>) || {};
+  const rawSchemas = (components.schemas as Record<string, Record<string, unknown>>) || {};
+  for (const [name, schema] of Object.entries(rawSchemas)) {
+    const props = (schema.properties as Record<string, Record<string, unknown>>) || {};
+    const fields: Record<string, string> = {};
+    for (const [field, fieldSchema] of Object.entries(props)) {
+      fields[field] = resolveType(fieldSchema);
+    }
+    schemas[name] = fields;
+  }
+
+  return { version, endpoints: endpointMap, schemas };
+}
+
+function detectBreakingChanges(prev: SchemaSnapshot, next: SchemaSnapshot): string[] {
+  const issues: string[] = [];
+
+  // Removed endpoints
+  for (const [opId, prevEp] of Object.entries(prev.endpoints)) {
+    const nextEp = next.endpoints[opId];
+    if (!nextEp) {
+      issues.push(`Removed endpoint: ${prevEp.method} ${prevEp.path} (${opId})`);
+    } else if (nextEp.method !== prevEp.method || nextEp.path !== prevEp.path) {
+      issues.push(`Changed endpoint signature: ${opId}`);
+    }
+  }
+
+  // Removed fields or changed types in schemas
+  for (const [schemaName, prevFields] of Object.entries(prev.schemas)) {
+    const nextFields = next.schemas[schemaName];
+    if (!nextFields) {
+      issues.push(`Removed schema: ${schemaName}`);
+      continue;
+    }
+    for (const [field, prevType] of Object.entries(prevFields)) {
+      if (!(field in nextFields)) {
+        issues.push(`Removed field: ${schemaName}.${field}`);
+      } else if (nextFields[field] !== prevType) {
+        issues.push(`Changed type: ${schemaName}.${field} (${prevType} -> ${nextFields[field]})`);
+      }
+    }
+  }
+
+  return issues;
+}
+
+function isMajorBump(prevVersion: string, nextVersion: string): boolean {
+  const prevMajor = parseInt(prevVersion.split('.')[0] || '0', 10);
+  const nextMajor = parseInt(nextVersion.split('.')[0] || '0', 10);
+  return nextMajor > prevMajor;
 }
 
 // ─── Generate method signature ────────────────────────────────────────────────
@@ -255,33 +334,45 @@ async function main(): Promise<void> {
   // Dynamically import the spec (avoids circular dep issues at generation time)
   const { openApiSpec } = await import('../openapi/spec');
 
-  const endpoints = extractEndpoints(openApiSpec as unknown as Record<string, unknown>);
+  const spec = openApiSpec as unknown as Record<string, unknown>;
+  const endpoints = extractEndpoints(spec);
   console.log(
     `   Found ${endpoints.length} endpoints across ${new Set(endpoints.map((e) => e.tags[0])).size} tags`,
   );
-
-  const sdkContent = generateSdkFile(endpoints);
 
   const outputDir = path.join(__dirname, 'generated');
   if (!fs.existsSync(outputDir)) {
     fs.mkdirSync(outputDir, { recursive: true });
   }
 
+  // Breaking-change detection against the previously generated snapshot
+  const snapshotPath = path.join(outputDir, 'schema-snapshot.json');
+  const nextSnapshot = buildSnapshot(spec, endpoints);
+  if (fs.existsSync(snapshotPath)) {
+    const prevSnapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as SchemaSnapshot;
+    const breaking = detectBreakingChanges(prevSnapshot, nextSnapshot);
+    if (breaking.length > 0 && !isMajorBump(prevSnapshot.version, nextSnapshot.version)) {
+      console.error('❌ Breaking OpenAPI changes detected without a major version bump:');
+      for (const issue of breaking) {
+        console.error(`   - ${issue}`);
+      }
+      console.error(
+        `   Previous version: ${prevSnapshot.version}, current version: ${nextSnapshot.version}`,
+      );
+      process.exit(1);
+    }
+  }
+
+  const sdkContent = generateSdkFile(endpoints);
   const outputPath = path.join(outputDir, 'petchain-client.ts');
   fs.writeFileSync(outputPath, sdkContent, 'utf-8');
+  fs.writeFileSync(snapshotPath, JSON.stringify(nextSnapshot, null, 2), 'utf-8');
 
   console.log(`✅ SDK generated: ${outputPath}`);
-  console.log(`   ${endpoints.length} methods generated`);
-
-  // Also write the OpenAPI spec as JSON for tooling
-  const specJsonPath = path.join(outputDir, 'openapi.json');
-  fs.writeFileSync(specJsonPath, JSON.stringify(openApiSpec, null, 2), 'utf-8');
-  console.log(`✅ OpenAPI JSON written: ${specJsonPath}`);
+  console.log(`   Version: ${nextSnapshot.version}`);
 }
 
-if (require.main === module) {
-  main().catch((err) => {
-    console.error('❌ SDK generation failed:', err);
-    process.exit(1);
-  });
-}
+main().catch((err) => {
+  console.error('❌ SDK generation failed:', err);
+  process.exit(1);
+});

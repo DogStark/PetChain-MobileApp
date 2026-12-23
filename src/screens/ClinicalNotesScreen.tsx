@@ -345,16 +345,17 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
           accessibilityRole="button"
           accessibilityLabel="Go back"
         >
-          <Text style={styles.headerBackText}>‹ Back</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.headerBackText}>‹ Back</Text>
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Clinical Notes</Text>
-        <Text style={styles.headerDraft}>{draftLabel ?? ''}</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.headerTitle}>Clinical Notes</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.headerDraft}>{draftLabel ?? ''}</Text>
       </View>
 
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {/* IDs */}
-        <Text style={styles.label}>Pet ID</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.label}>Pet ID</Text>
         <TextInput
+          maxFontSizeMultiplier={2}
           style={styles.input}
           value={petId}
           placeholder="Pet ID"
@@ -367,8 +368,9 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
           accessibilityLabel="Pet ID"
         />
 
-        <Text style={styles.label}>Vet ID</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.label}>Vet ID</Text>
         <TextInput
+          maxFontSizeMultiplier={2}
           style={styles.input}
           value={vetId}
           placeholder="Vet ID"
@@ -381,7 +383,7 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
         />
 
         {/* Templates */}
-        <Text style={styles.sectionTitle}>Common Templates</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.sectionTitle}>Common Templates</Text>
         <View style={styles.templateRow}>
           {COMMON_TEMPLATES.map((template, index) => (
             <TouchableOpacity
@@ -391,15 +393,16 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
               accessibilityRole="button"
               accessibilityLabel={`Apply ${template.title} template`}
             >
-              <Text style={styles.templateButtonText}>{template.title}</Text>
+              <Text maxFontSizeMultiplier={2} style={styles.templateButtonText}>{template.title}</Text>
             </TouchableOpacity>
           ))}
         </View>
 
         {/* ── SOAP ── */}
-        <Text style={styles.soapLabel}>S — Subjective</Text>
-        <Text style={styles.soapHint}>Owner-reported history and presenting complaint</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapLabel}>S — Subjective</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapHint}>Owner-reported history and presenting complaint</Text>
         <TextInput
+          maxFontSizeMultiplier={2}
           style={[styles.input, styles.multiline]}
           value={subjective}
           placeholder="What the owner observed or reports…"
@@ -412,9 +415,10 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
           accessibilityLabel="Subjective"
         />
 
-        <Text style={styles.soapLabel}>O — Objective</Text>
-        <Text style={styles.soapHint}>Physical exam findings and measurable data</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapLabel}>O — Objective</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapHint}>Physical exam findings and measurable data</Text>
         <TextInput
+          maxFontSizeMultiplier={2}
           style={[styles.input, styles.multiline]}
           value={objective}
           placeholder="Vitals, exam findings, lab results…"
@@ -427,9 +431,10 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
           accessibilityLabel="Objective"
         />
 
-        <Text style={styles.soapLabel}>A — Assessment</Text>
-        <Text style={styles.soapHint}>Diagnosis or differential diagnoses</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapLabel}>A — Assessment</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapHint}>Diagnosis or differential diagnoses</Text>
         <TextInput
+          maxFontSizeMultiplier={2}
           style={[styles.input, styles.multiline]}
           value={assessment}
           placeholder="Clinical impression and diagnosis…"
@@ -442,9 +447,10 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
           accessibilityLabel="Assessment"
         />
 
-        <Text style={styles.soapLabel}>P — Plan</Text>
-        <Text style={styles.soapHint}>Treatment, medications, and follow-up</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapLabel}>P — Plan</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapHint}>Treatment, medications, and follow-up</Text>
         <TextInput
+          maxFontSizeMultiplier={2}
           style={[styles.input, styles.multiline]}
           value={plan}
           placeholder="Treatment plan and next steps…"
@@ -458,9 +464,10 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
         />
 
         {/* Attachments */}
-        <Text style={styles.sectionTitle}>Attachments</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.sectionTitle}>Attachments</Text>
         <View style={styles.attachmentRow}>
           <TextInput
+            maxFontSizeMultiplier={2}
             style={[styles.input, styles.attachmentInput]}
             value={measurementLabel}
             placeholder="Measurement label"
@@ -468,6 +475,7 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
             accessibilityLabel="Measurement label"
           />
           <TextInput
+            maxFontSizeMultiplier={2}
             style={[styles.input, styles.attachmentInput]}
             value={measurementValue}
             placeholder="Value"
@@ -480,12 +488,13 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
             accessibilityRole="button"
             accessibilityLabel="Add measurement"
           >
-            <Text style={styles.addButtonText}>Add</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.addButtonText}>Add</Text>
           </TouchableOpacity>
         </View>
 
         <View style={styles.attachmentRow}>
           <TextInput
+            maxFontSizeMultiplier={2}
             style={[styles.input, styles.attachmentInput]}
             value={photoLabel}
             placeholder="Photo label"
@@ -493,6 +502,7 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
             accessibilityLabel="Photo label"
           />
           <TextInput
+            maxFontSizeMultiplier={2}
             style={[styles.input, styles.attachmentInput]}
             value={photoReference}
             placeholder="Reference metadata"
@@ -505,7 +515,7 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
             accessibilityRole="button"
             accessibilityLabel="Add photo reference"
           >
-            <Text style={styles.addButtonText}>Add</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.addButtonText}>Add</Text>
           </TouchableOpacity>
         </View>
 
@@ -514,8 +524,8 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
             {attachments.map((a) => (
               <View key={a.id} style={styles.attachmentItem}>
                 <View style={styles.attachmentItemContent}>
-                  <Text style={styles.attachmentMeta}>{a.type.toUpperCase()}</Text>
-                  <Text style={styles.attachmentText}>
+                  <Text maxFontSizeMultiplier={2} style={styles.attachmentMeta}>{a.type.toUpperCase()}</Text>
+                  <Text maxFontSizeMultiplier={2} style={styles.attachmentText}>
                     {a.label} — {a.value}
                   </Text>
                 </View>
@@ -525,7 +535,7 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
                   accessibilityRole="button"
                   accessibilityLabel={`Remove ${a.label}`}
                 >
-                  <Text style={styles.removeText}>✕</Text>
+                  <Text maxFontSizeMultiplier={2} style={styles.removeText}>✕</Text>
                 </TouchableOpacity>
               </View>
             ))}
@@ -533,9 +543,9 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
         )}
 
         {/* Access Control */}
-        <Text style={styles.sectionTitle}>Access Control</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.sectionTitle}>Access Control</Text>
         <View style={styles.accessRow}>
-          <Text style={styles.accessLabel}>Grant vet read access</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.accessLabel}>Grant vet read access</Text>
           <Switch
             value={allowVetAccess}
             onValueChange={setAllowVetAccess}
@@ -552,7 +562,7 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
             accessibilityRole="button"
             accessibilityLabel="Submit and anchor note"
           >
-            <Text style={styles.submitButtonText}>
+            <Text maxFontSizeMultiplier={2} style={styles.submitButtonText}>
               {submitting ? 'Anchoring…' : 'Submit & Anchor Note'}
             </Text>
           </TouchableOpacity>

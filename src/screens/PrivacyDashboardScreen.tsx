@@ -34,6 +34,7 @@ import { exportLocalAuditCsv, recordLocalAuditEvent } from '../services/localAud
 import { openSettingsSafely } from '../services/permissionService';
 import { syncService } from '../services/syncService';
 import { checkPermission, PermissionType, type PermissionStatus } from '../utils/permissions';
+import { useSecureScreen } from '../utils/secureScreen';
 
 interface ConsentState {
   necessary: boolean;
@@ -139,6 +140,7 @@ async function collectDiagnosticSnapshot(): Promise<DiagnosticSnapshot> {
 }
 
 const PrivacyDashboardScreen: React.FC<Props> = ({ onDeleteAccount, onManageSessions, onViewDeletionStatus }) => {
+  useSecureScreen();
   const [consents, setConsents] = useState<ConsentState>({
     necessary: true,
     functional: false,

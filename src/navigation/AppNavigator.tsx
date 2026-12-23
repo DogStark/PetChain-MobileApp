@@ -314,6 +314,7 @@ function PetNavigator() {
               petId={route.params.petId}
               tripId={route.params.tripId}
               tripName={route.params.tripName}
+              tripDate={route.params.tripDate}
               onBack={() => navigation.goBack()}
             />
           </LazyScreen>

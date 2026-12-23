@@ -8,6 +8,7 @@ const LANGUAGE_FLAGS: Record<LanguageCode, string> = {
   en: '🇺🇸',
   es: '🇪🇸',
   ar: '🇸🇦',
+  he: '🇮🇱',
 };
 
 function getDeviceLanguage(): LanguageCode {

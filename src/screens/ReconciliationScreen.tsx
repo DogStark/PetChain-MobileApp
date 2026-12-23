@@ -36,6 +36,13 @@ import {
   ReconciliationError,
 } from '../services/reconciliationService';
 
+import {
+  getStellarReconciliationReport,
+  reconcilePendingStellarTransactions,
+  startForegroundStellarReconciliation,
+  type StellarReconciliationReport,
+} from '../services/stellarReconciliationService';
+
 type TrustDecision = 'local' | 'blockchain';
 
 async function writeAuditTrail(record: RecordReconciliationResult, decision: TrustDecision) {
@@ -69,8 +76,18 @@ const ReconciliationScreen: React.FC<Props> = ({ onBack }) => {
   const [running, setRunning] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [decisions, setDecisions] = useState<Record<string, TrustDecision>>({});
+  const [stellarReport, setStellarReport] = useState<StellarReconciliationReport | null>(null);
+  const [stellarLoading, setStellarLoading] = useState(false);
 
   // ── Data loading ────────────────────────────────────────────────────────────
+
+  const loadStellar = useCallback(async () => {
+    try {
+      setStellarReport(await getStellarReconciliationReport());
+    } catch {
+      // Stellar reconciliation is best-effort.
+    }
+  }, []);
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -78,16 +95,21 @@ const ReconciliationScreen: React.FC<Props> = ({ onBack }) => {
       const [s, r] = await Promise.all([getReconciliationSummary(), listReconciliationReports()]);
       setSummary(s);
       setReports(r);
+      await loadStellar();
     } catch {
       Alert.alert('Error', 'Failed to load reconciliation data.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadStellar]);
 
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  useEffect(() => {
+    return startForegroundStellarReconciliation((report) => setStellarReport(report));
+  }, []);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -168,6 +190,33 @@ const ReconciliationScreen: React.FC<Props> = ({ onBack }) => {
           },
         },
       ],
+    );
+  };
+
+  const handleRunStellarReconciliation = async () => {
+    setStellarLoading(true);
+    try {
+      const report = await reconcilePendingStellarTransactions();
+      setStellarReport(report);
+      const failed = report.failed.filter((t) => t.needsReanchor);
+      if (failed.length > 0) {
+        Alert.alert(
+          'Re-anchor required',
+          `${failed.length} transaction(s) failed (expired or sequence mismatch). Please re-anchor the affected records.`,
+        );
+      }
+    } catch {
+      Alert.alert('Error', 'Failed to reconcile Stellar transactions.');
+    } finally {
+      setStellarLoading(false);
+    }
+  };
+
+  const promptReanchor = (hash: string) => {
+    Alert.alert(
+      'Transaction failed',
+      `Transaction ${hash.slice(0, 12)}… failed or expired. Re-anchor this record to submit a new Stellar transaction.`,
+      [{ text: 'OK' }],
     );
   };
 
@@ -420,6 +469,42 @@ const ReconciliationScreen: React.FC<Props> = ({ onBack }) => {
             <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />
           }
         >
+          {/* Stellar transaction reconciliation */}
+          <View style={styles.statusCard}>
+            <Text style={styles.statusCardTitle}>Stellar Transaction Reconciliation</Text>
+            <Text style={styles.lastRunText}>
+              Tracks pending on-chain anchors and confirms them against Horizon.
+            </Text>
+            <View style={styles.statsGrid}>
+              <StatCard label="Pending" value={stellarReport?.pending.length ?? 0} color="#d97706" />
+              <StatCard label="Confirmed" value={stellarReport?.confirmed.length ?? 0} color="#16a34a" />
+              <StatCard label="Failed" value={stellarReport?.failed.length ?? 0} color="#dc2626" />
+            </View>
+            <TouchableOpacity
+              style={[styles.runBtn, stellarLoading && styles.runBtnDisabled]}
+              onPress={() => void handleRunStellarReconciliation()}
+              disabled={stellarLoading}
+              accessibilityRole="button"
+              accessibilityLabel="Run Stellar reconciliation now"
+            >
+              <Text style={styles.runBtnText}>{stellarLoading ? 'Checking…' : 'Check Stellar Transactions'}</Text>
+            </TouchableOpacity>
+            {(stellarReport?.failed ?? []).slice(0, 3).map((tx) => (
+              <TouchableOpacity key={tx.hash} style={styles.stellarRow} onPress={() => promptReanchor(tx.hash)}>
+                <Text style={styles.stellarRowTitle}>Failed: {tx.hash.slice(0, 12)}…</Text>
+                <Text style={styles.stellarRowMeta}>
+                  {tx.resultCode || tx.lastError || 'Failed'}{tx.needsReanchor ? ' · Tap to re-anchor' : ''}
+                </Text>
+              </TouchableOpacity>
+            ))}
+            {(stellarReport?.pending ?? []).slice(0, 3).map((tx) => (
+              <View key={tx.hash} style={styles.stellarRow}>
+                <Text style={styles.stellarRowTitle}>Pending: {tx.hash.slice(0, 12)}…</Text>
+                <Text style={styles.stellarRowMeta}>Awaiting Horizon confirmation</Text>
+              </View>
+            ))}
+          </View>
+
           {/* Status card */}
           <View style={styles.statusCard}>
             <Text style={styles.statusCardTitle}>Blockchain Integrity Check</Text>
@@ -590,6 +675,9 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   runBtnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
+  stellarRow: { marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#e5e7eb' },
+  stellarRowTitle: { fontSize: 13, fontWeight: '600', color: '#111827' },
+  stellarRowMeta: { fontSize: 12, color: '#6b7280', marginTop: 2 },
   btnDisabled: { opacity: 0.6 },
 
   sectionTitle: {
