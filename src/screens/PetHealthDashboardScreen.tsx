@@ -35,6 +35,7 @@ interface Props {
   petName: string;
   onBack: () => void;
   onOpenMetrics: () => void;
+  onBookScreening?: (screeningType: string) => void;
 }
 
 interface DashboardData {
@@ -47,6 +48,52 @@ interface DashboardData {
   healthScoreHistory: HealthScoreDataPoint[];
   medicalEvents: MedicalEvent[];
 }
+
+// ─── Breed Insights ─────────────────────────────────────────────────────────
+
+type RiskLevel = 'low' | 'medium' | 'high';
+
+interface BreedInsight {
+  condition: string;
+  screeningAge: string;
+  riskLevel: RiskLevel;
+  screeningType: string;
+}
+
+const BREED_INSIGHTS: Record<string, BreedInsight[]> = {
+  labrador: [
+    { condition: 'Hip Dysplasia', screeningAge: '12 months', riskLevel: 'high', screeningType: 'hip_screening' },
+    { condition: 'Elbow Dysplasia', screeningAge: '12 months', riskLevel: 'medium', screeningType: 'elbow_screening' },
+    { condition: 'Obesity', screeningAge: '24 months', riskLevel: 'medium', screeningType: 'weight_check' },
+  ],
+  german_shepherd: [
+    { condition: 'Hip Dysplasia', screeningAge: '12 months', riskLevel: 'high', screeningType: 'hip_screening' },
+    { condition: 'Degenerative Myelopathy', screeningAge: '36 months', riskLevel: 'medium', screeningType: 'neurological_screening' },
+  ],
+  golden_retriever: [
+    { condition: 'Hip Dysplasia', screeningAge: '12 months', riskLevel: 'high', screeningType: 'hip_screening' },
+    { condition: 'Cancer (Lymphoma)', screeningAge: '48 months', riskLevel: 'medium', screeningType: 'cancer_screening' },
+  ],
+  persian: [
+    { condition: 'Polycystic Kidney Disease', screeningAge: '12 months', riskLevel: 'high', screeningType: 'kidney_screening' },
+    { condition: 'Respiratory Issues', screeningAge: '6 months', riskLevel: 'medium', screeningType: 'respiratory_screening' },
+  ],
+  siamese: [
+    { condition: 'Dental Disease', screeningAge: '12 months', riskLevel: 'medium', screeningType: 'dental_screening' },
+    { condition: 'Amyloidosis', screeningAge: '24 months', riskLevel: 'low', screeningType: 'liver_screening' },
+  ],
+};
+
+function getBreedInsights(breedCode: string): BreedInsight[] {
+  const key = breedCode.trim().toLowerCase().replace(/\s+/g, '_');
+  return BREED_INSIGHTS[key] ?? [];
+}
+
+const RISK_COLORS: Record<RiskLevel, string> = {
+  low: '#2e7d32',
+  medium: '#f57f17',
+  high: '#c62828',
+};
 
 // ─── Health Score Calculation ──────────────────────────────────────────────
 
@@ -145,7 +192,13 @@ const EmptyState = React.memo(function EmptyState({ message }: { message: string
 
 // ─── Main Screen ─────────────────────────────────────────────────────────────
 
-const PetHealthDashboardScreen: React.FC<Props> = ({ petId, petName, onBack, onOpenMetrics }) => {
+const PetHealthDashboardScreen: React.FC<Props> = ({
+  petId,
+  petName,
+  onBack,
+  onOpenMetrics,
+  onBookScreening,
+}) => {
   useSecureScreen();
 
   const [data, setData] = useState<DashboardData>({
@@ -240,387 +293,154 @@ const PetHealthDashboardScreen: React.FC<Props> = ({ petId, petName, onBack, onO
     void load();
   }, [load]);
 
-  // Stabilized with useCallback to prevent re-creating this function on every render,
-  // which would cause the RefreshControl to see a new prop unnecessarily
-  const onRefresh = useCallback(() => {
-    setRefreshing(true);
-    void load();
-  }, [load]);
+  const breedInsights = getBreedInsights((data as any).breed ?? '');
 
-  const handleExportChart = useCallback(async () => {
-    try {
-      await Share.share({
-        message: `${petName}'s weight chart - exported from PetChain`,
-        title: `${petName} Weight Chart`,
-      });
-    } catch (err) {
-      console.error('Failed to share chart:', err);
-    }
-  }, [petName]);
+  const handleBookScreening = useCallback(
+    (screeningType: string) => {
+      onBookScreening?.(screeningType);
+    },
+    [onBookScreening],
+  );
 
   if (loading) {
     return (
-      <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color="#4CAF50" />
-        <Text style={styles.loadingText}>Loading health data…</Text>
+      <View style={styles.centered}>
+        <ActivityIndicator size="large" color="#2e7d32" />
       </View>
     );
   }
 
-  const {
-    recentRecords,
-    activeMedications,
-    upcomingAppointments,
-    latestMetric,
-    healthScore,
-    weightHistory,
-    healthScoreHistory,
-    medicalEvents,
-  } = data;
-
   return (
-    <View style={styles.container}>
-      {/* Header */}
+    <ScrollView
+      style={styles.container}
+      refreshControl={
+        <RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void load(); }} />
+      }
+    >
       <View style={styles.header}>
-        <TouchableOpacity
-          onPress={onBack}
-          style={styles.backBtn}
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-        >
+        <TouchableOpacity onPress={onBack}>
           <Text style={styles.backText}>‹ Back</Text>
         </TouchableOpacity>
-        <Text style={styles.headerTitle} numberOfLines={1}>
-          {petName} · Dashboard
-        </Text>
-        <TouchableOpacity
-          onPress={onOpenMetrics}
-          style={styles.metricsBtn}
-          accessibilityRole="button"
-          accessibilityLabel="Open health metrics"
-        >
-          <Text style={styles.metricsBtnText}>Metrics</Text>
+        <Text style={styles.title}>{petName}</Text>
+        <TouchableOpacity onPress={() => void Share.share({ message: `${petName} health dashboard` })}>
+          <Text style={styles.shareText}>Share</Text>
         </TouchableOpacity>
       </View>
 
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#4CAF50" />
-        }
-      >
-        {/* ── Health Score ─────────────────────────────────────── */}
-        <SectionHeader title="Health Score" icon="💚" />
+      {data.healthScore !== null && (
         <Card>
-          {healthScore !== null ? (
-            <View style={styles.scoreRow}>
-              <View style={[styles.scoreBadge, { backgroundColor: scoreColor(healthScore) }]}>
-                <Text style={styles.scoreNumber}>{healthScore}</Text>
-                <Text style={styles.scoreMax}>/100</Text>
-              </View>
-              <View style={styles.scoreDetails}>
-                <Text style={[styles.scoreLabel, { color: scoreColor(healthScore) }]}>
-                  {scoreLabel(healthScore)}
-                </Text>
-                {latestMetric && (
-                  <Text style={styles.scoreSubtext}>
-                    Based on reading from {formatDate(latestMetric.recordedAt)}
-                  </Text>
-                )}
-                <View style={styles.scoreBarBg}>
-                  <View
-                    style={[
-                      styles.scoreBarFill,
-                      {
-                        width: `${healthScore}%`,
-                        backgroundColor: scoreColor(healthScore),
-                      },
-                    ]}
-                  />
-                </View>
+          <Text style={styles.scoreLabel}>Health Score</Text>
+          <Text style={[styles.scoreValue, { color: scoreColor(data.healthScore) }]}>
+            {data.healthScore}
+          </Text>
+          <Text style={styles.scoreSub}>{scoreLabel(data.healthScore)}</Text>
+        </Card>
+      )}
+
+      <SectionHeader title="Breed Insights" icon="🧬" />
+      {breedInsights.length === 0 ? (
+        <EmptyState message="No breed-specific insights available." />
+      ) : (
+        breedInsights.map((insight, idx) => (
+          <Card key={`${insight.condition}-${idx}`}>
+            <View style={styles.insightRow}>
+              <Text style={styles.insightCondition}>{insight.condition}</Text>
+              <View style={[styles.riskBadge, { backgroundColor: RISK_COLORS[insight.riskLevel] }]}>
+                <Text style={styles.riskBadgeText}>{insight.riskLevel.toUpperCase()}</Text>
               </View>
             </View>
-          ) : (
-            <EmptyState message="No health metrics recorded yet. Tap 'Metrics' to log data." />
-          )}
-        </Card>
+            <Text style={styles.insightMeta}>Recommended screening: {insight.screeningAge}</Text>
+            <TouchableOpacity
+              style={styles.ctaButton}
+              onPress={() => handleBookScreening(insight.screeningType)}
+            >
+              <Text style={styles.ctaButtonText}>Book Screening</Text>
+            </TouchableOpacity>
+          </Card>
+        ))
+      )}
 
-        {/* ── Health Score Trend ─────────────────────────────────── */}
-        {healthScoreHistory.length > 0 && (
-          <>
-            <SectionHeader title="Health Score History" icon="📊" />
-            <HealthScoreChart
-              data={healthScoreHistory}
-              medicalEvents={medicalEvents}
-              onExport={handleExportChart}
-              height={300}
-            />
-          </>
-        )}
+      <SectionHeader title="Weight" icon="⚖️" />
+      {data.weightHistory.length > 0 ? (
+        <WeightChart data={data.weightHistory} />
+      ) : (
+        <EmptyState message="No weight data yet." />
+      )}
 
-        {/* ── Latest Metrics ─────────────────────────────────────── */}
-        {latestMetric && (
-          <>
-            <SectionHeader title="Latest Reading" icon="📊" />
-            <Card>
-              <View style={styles.metricsGrid}>
-                {latestMetric.weightKg !== undefined && (
-                  <View style={styles.metricTile}>
-                    <Text style={styles.metricTileValue}>{latestMetric.weightKg} kg</Text>
-                    <Text style={styles.metricTileLabel}>Weight</Text>
-                  </View>
-                )}
-                {latestMetric.temperatureC !== undefined && (
-                  <View style={styles.metricTile}>
-                    <Text style={styles.metricTileValue}>{latestMetric.temperatureC} °C</Text>
-                    <Text style={styles.metricTileLabel}>Temp</Text>
-                  </View>
-                )}
-                {latestMetric.activityLevel && (
-                  <View style={styles.metricTile}>
-                    <Text style={styles.metricTileValue}>
-                      {latestMetric.activityLevel.charAt(0).toUpperCase() +
-                        latestMetric.activityLevel.slice(1)}
-                    </Text>
-                    <Text style={styles.metricTileLabel}>Activity</Text>
-                  </View>
-                )}
-              </View>
-            </Card>
-          </>
-        )}
+      <SectionHeader title="Health Score History" icon="📈" />
+      {data.healthScoreHistory.length > 0 ? (
+        <HealthScoreChart data={data.healthScoreHistory} events={data.medicalEvents} />
+      ) : (
+        <EmptyState message="No health score history yet." />
+      )}
 
-        {/* ── Weight & Growth Chart ──────────────────────────────── */}
-        {data.weightHistory.length > 0 && (
-          <>
-            <SectionHeader title="Weight & Growth" icon="📈" />
-            <WeightChart
-              data={data.weightHistory}
-              petName={petName}
-              vetRecommendedRange={{ min: 4.5, max: 5.5 }}
-              onExport={handleExportChart}
-              height={300}
-            />
-          </>
-        )}
+      <SectionHeader title="Upcoming Appointments" icon="📅" />
+      {data.upcomingAppointments.length === 0 ? (
+        <EmptyState message="No upcoming appointments." />
+      ) : (
+        data.upcomingAppointments.map((a) => (
+          <Card key={a.id}>
+            <Text style={styles.insightCondition}>{appointmentTypeLabel(a.type)}</Text>
+            <Text style={styles.insightMeta}>{formatDate(a.date)}</Text>
+          </Card>
+        ))
+      )}
 
-        {/* ── Upcoming Appointments ──────────────────────────────── */}
-        <SectionHeader title="Upcoming Appointments" icon="📅" />
-        <Card>
-          {upcomingAppointments.length > 0 ? (
-            upcomingAppointments.map((appt, idx) => (
-              <View
-                key={appt.id}
-                style={[
-                  styles.listRow,
-                  idx < upcomingAppointments.length - 1 && styles.listRowBorder,
-                ]}
-              >
-                <View style={styles.apptDot} />
-                <View style={styles.listRowContent}>
-                  <Text style={styles.listRowTitle}>{appointmentTypeLabel(appt.type)}</Text>
-                  <Text style={styles.listRowSub}>
-                    {formatDate(appt.date)} at {appt.time}
-                  </Text>
-                  <View
-                    style={[
-                      styles.statusBadge,
-                      appt.status === AppointmentStatus.CONFIRMED && styles.statusConfirmed,
-                    ]}
-                  >
-                    <Text style={styles.statusBadgeText}>{appt.status}</Text>
-                  </View>
-                </View>
-              </View>
-            ))
-          ) : (
-            <EmptyState message="No upcoming appointments scheduled." />
-          )}
-        </Card>
-
-        {/* ── Active Medications ─────────────────────────────────── */}
-        <SectionHeader title="Active Medications" icon="💊" />
-        <Card>
-          {activeMedications.length > 0 ? (
-            activeMedications.map((med, idx) => (
-              <View
-                key={med.id}
-                style={[styles.listRow, idx < activeMedications.length - 1 && styles.listRowBorder]}
-              >
-                <View style={styles.medDot} />
-                <View style={styles.listRowContent}>
-                  <Text style={styles.listRowTitle}>{med.name}</Text>
-                  {med.dosage ? <Text style={styles.listRowSub}>Dosage: {med.dosage}</Text> : null}
-                  {med.endDate ? (
-                    <Text style={styles.listRowSub}>Until {formatDate(med.endDate)}</Text>
-                  ) : null}
-                </View>
-              </View>
-            ))
-          ) : (
-            <EmptyState message="No active medications." />
-          )}
-        </Card>
-
-        {/* ── Recent Medical Records ─────────────────────────────── */}
-        <SectionHeader title="Recent Medical Records" icon="📋" />
-        <Card>
-          {recentRecords.length > 0 ? (
-            recentRecords.map((rec, idx) => (
-              <View
-                key={rec.id}
-                style={[styles.listRow, idx < recentRecords.length - 1 && styles.listRowBorder]}
-              >
-                <View style={styles.recDot} />
-                <View style={styles.listRowContent}>
-                  <Text style={styles.listRowTitle}>
-                    {rec.type.charAt(0).toUpperCase() + rec.type.slice(1)}
-                  </Text>
-                  {rec.notes ? (
-                    <Text style={styles.listRowSub} numberOfLines={2}>
-                      {rec.notes}
-                    </Text>
-                  ) : null}
-                  <Text style={styles.listRowDate}>{formatDate(rec.createdAt)}</Text>
-                </View>
-              </View>
-            ))
-          ) : (
-            <EmptyState message="No medical records found." />
-          )}
-        </Card>
-      </ScrollView>
-    </View>
+      <TouchableOpacity style={styles.metricsButton} onPress={onOpenMetrics}>
+        <Text style={styles.metricsButtonText}>View Health Metrics</Text>
+      </TouchableOpacity>
+    </ScrollView>
   );
 };
 
-// ─── Styles ─────────────────────────────────────────────────────────────────
-
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f4f6f8' },
-
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#f4f6f8',
-  },
-  loadingText: { marginTop: 12, fontSize: 14, color: '#888' },
-
+  container: { flex: 1, backgroundColor: '#f5f5f5' },
+  centered: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     padding: 16,
     backgroundColor: '#fff',
-    borderBottomWidth: 1,
-    borderBottomColor: '#e0e0e0',
   },
-  backBtn: { padding: 4 },
-  backText: { fontSize: 17, color: '#4CAF50' },
-  headerTitle: {
-    flex: 1,
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#1a1a1a',
-    textAlign: 'center',
-    marginHorizontal: 8,
-  },
-  metricsBtn: {
-    backgroundColor: '#e8f5e9',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  metricsBtnText: { color: '#2e7d32', fontWeight: '700', fontSize: 13 },
-
-  scroll: { flex: 1 },
-  scrollContent: { padding: 16, paddingBottom: 32 },
-
-  sectionHeader: { flexDirection: 'row', alignItems: 'center', marginTop: 16, marginBottom: 8 },
-  sectionIcon: { fontSize: 18, marginRight: 8 },
-  sectionTitle: { fontSize: 15, fontWeight: '700', color: '#333' },
-
+  backText: { color: '#2e7d32', fontSize: 16 },
+  title: { fontSize: 18, fontWeight: '600' },
+  shareText: { color: '#2e7d32', fontSize: 16 },
+  sectionHeader: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 16 },
+  sectionIcon: { fontSize: 18, marginRight: 6 },
+  sectionTitle: { fontSize: 16, fontWeight: '600' },
   card: {
     backgroundColor: '#fff',
-    borderRadius: 12,
+    marginHorizontal: 16,
+    marginTop: 8,
     padding: 16,
-    shadowColor: '#000',
-    shadowOpacity: 0.06,
-    shadowRadius: 6,
-    elevation: 2,
+    borderRadius: 12,
   },
-
-  emptyText: { fontSize: 14, color: '#aaa', textAlign: 'center', paddingVertical: 8 },
-
-  // Health score
-  scoreRow: { flexDirection: 'row', alignItems: 'center' },
-  scoreBadge: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 16,
-  },
-  scoreNumber: { fontSize: 28, fontWeight: '800', color: '#fff' },
-  scoreMax: { fontSize: 11, color: 'rgba(255,255,255,0.85)', marginTop: -4 },
-  scoreDetails: { flex: 1 },
-  scoreLabel: { fontSize: 18, fontWeight: '700' },
-  scoreSubtext: { fontSize: 12, color: '#888', marginTop: 2, marginBottom: 8 },
-  scoreBarBg: { height: 8, backgroundColor: '#e0e0e0', borderRadius: 4, overflow: 'hidden' },
-  scoreBarFill: { height: 8, borderRadius: 4 },
-
-  // Metric tiles
-  metricsGrid: { flexDirection: 'row', justifyContent: 'space-around' },
-  metricTile: { alignItems: 'center', paddingHorizontal: 8 },
-  metricTileValue: { fontSize: 18, fontWeight: '700', color: '#1a1a1a' },
-  metricTileLabel: { fontSize: 12, color: '#888', marginTop: 2 },
-
-  // List rows
-  listRow: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 10 },
-  listRowBorder: { borderBottomWidth: 1, borderBottomColor: '#f0f0f0' },
-  listRowContent: { flex: 1 },
-  listRowTitle: { fontSize: 14, fontWeight: '600', color: '#1a1a1a' },
-  listRowSub: { fontSize: 13, color: '#666', marginTop: 2 },
-  listRowDate: { fontSize: 12, color: '#aaa', marginTop: 4 },
-
-  apptDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: '#1565c0',
-    marginTop: 4,
-    marginRight: 12,
-  },
-  medDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: '#6a1b9a',
-    marginTop: 4,
-    marginRight: 12,
-  },
-  recDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
+  scoreLabel: { fontSize: 14, color: '#666' },
+  scoreValue: { fontSize: 40, fontWeight: '700' },
+  scoreSub: { fontSize: 14, color: '#666' },
+  emptyText: { padding: 16, color: '#888' },
+  insightRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  insightCondition: { fontSize: 15, fontWeight: '600', flex: 1 },
+  insightMeta: { fontSize: 13, color: '#666', marginTop: 4 },
+  riskBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8 },
+  riskBadgeText: { color: '#fff', fontSize: 11, fontWeight: '700' },
+  ctaButton: {
+    marginTop: 10,
     backgroundColor: '#2e7d32',
-    marginTop: 4,
-    marginRight: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    alignItems: 'center',
   },
-
-  statusBadge: {
-    alignSelf: 'flex-start',
-    marginTop: 4,
-    backgroundColor: '#fff8e1',
-    borderRadius: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
+  ctaButtonText: { color: '#fff', fontWeight: '600' },
+  metricsButton: {
+    margin: 16,
+    backgroundColor: '#2e7d32',
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: 'center',
   },
-  statusConfirmed: { backgroundColor: '#e8f5e9' },
-  statusBadgeText: { fontSize: 11, fontWeight: '600', color: '#555' },
+  metricsButtonText: { color: '#fff', fontWeight: '600' },
 });
 
 export default PetHealthDashboardScreen;
