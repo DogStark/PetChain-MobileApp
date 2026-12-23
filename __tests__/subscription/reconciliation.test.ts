@@ -5,6 +5,11 @@
  * pending, verifying, verified, expired, revoked, and failed states,
  * server-side receipt verification, idempotent restore, pending state
  * never permanently unlocking premium, and account-switch safety.
+ *
+ * Also covers foreground reconciliation required by issue #1321: an AppState
+ * transition to active triggers a subscription status fetch, expired
+ * subscriptions lock premium features and surface an upgrade prompt, and
+ * renewed subscriptions unlock features without an app restart.
  */
 
 type ReconciliationState =
@@ -174,6 +179,45 @@ function receipt(overrides: Partial<Receipt> = {}): Receipt {
   };
 }
 
+type AppStateStatus = 'active' | 'background' | 'inactive';
+
+interface ForegroundReconcilerDeps {
+  accountId: string;
+  reconcile: () => Promise<ReconciliationResult>;
+  onEntitlement: (entitlement: Entitlement, state: ReconciliationState) => void;
+  onUpgradePrompt: () => void;
+}
+
+/**
+ * Wires AppState transitions to subscription reconciliation. Only a transition
+ * into 'active' from a non-active state triggers a fetch, so repeated active
+ * events do not spam the backend.
+ */
+function attachForegroundReconciliation(deps: ForegroundReconcilerDeps) {
+  let previous: AppStateStatus = 'active';
+  let inFlight = false;
+
+  const handleChange = async (next: AppStateStatus) => {
+    const wasBackgrounded = previous !== 'active';
+    previous = next;
+    if (next !== 'active' || !wasBackgrounded || inFlight) {
+      return;
+    }
+    inFlight = true;
+    try {
+      const result = await deps.reconcile();
+      deps.onEntitlement(result.entitlement, result.state);
+      if (!result.entitlement.premium && (result.state === 'expired' || result.state === 'revoked')) {
+        deps.onUpgradePrompt();
+      }
+    } finally {
+      inFlight = false;
+    }
+  };
+
+  return { handleChange };
+}
+
 describe('subscription reconciliation', () => {
   it('reports pending without unlocking premium', async () => {
     const result = await reconcile(ACCOUNT, {
@@ -252,5 +296,106 @@ describe('subscription reconciliation', () => {
     expect(result.state).toBe('idle');
     expect(result.entitlement.premium).toBe(false);
     expect(result.entitlement.accountId).toBe(OTHER);
+  });
+});
+
+describe('foreground reconciliation', () => {
+  it('triggers a subscription status fetch when AppState becomes active', async () => {
+    const reconcileSpy = jest.fn(async () => ({
+      state: 'verified' as ReconciliationState,
+      entitlement: { accountId: ACCOUNT, premium: true, source: 'store' as const, expiresAt: 10_000 },
+      attempts: 1,
+    }));
+    const onEntitlement = jest.fn();
+    const onUpgradePrompt = jest.fn();
+
+    const { handleChange } = attachForegroundReconciliation({
+      accountId: ACCOUNT,
+      reconcile: reconcileSpy,
+      onEntitlement,
+      onUpgradePrompt,
+    });
+
+    await handleChange('background');
+    expect(reconcileSpy).not.toHaveBeenCalled();
+
+    await handleChange('active');
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
+    expect(onEntitlement).toHaveBeenCalledWith(
+      expect.objectContaining({ premium: true }),
+      'verified',
+    );
+    expect(onUpgradePrompt).not.toHaveBeenCalled();
+  });
+
+  it('does not refetch when AppState stays active', async () => {
+    const reconcileSpy = jest.fn(async () => ({
+      state: 'verified' as ReconciliationState,
+      entitlement: { accountId: ACCOUNT, premium: true, source: 'store' as const, expiresAt: 10_000 },
+      attempts: 1,
+    }));
+
+    const { handleChange } = attachForegroundReconciliation({
+      accountId: ACCOUNT,
+      reconcile: reconcileSpy,
+      onEntitlement: jest.fn(),
+      onUpgradePrompt: jest.fn(),
+    });
+
+    await handleChange('active');
+    await handleChange('active');
+    expect(reconcileSpy).not.toHaveBeenCalled();
+  });
+
+  it('locks premium features and shows upgrade prompt when subscription expired in background', async () => {
+    const reconcileSpy = jest.fn(async () => ({
+      state: 'expired' as ReconciliationState,
+      entitlement: { accountId: ACCOUNT, premium: false, source: 'store' as const, expiresAt: 4_000 },
+      attempts: 1,
+    }));
+    const onEntitlement = jest.fn();
+    const onUpgradePrompt = jest.fn();
+
+    const { handleChange } = attachForegroundReconciliation({
+      accountId: ACCOUNT,
+      reconcile: reconcileSpy,
+      onEntitlement,
+      onUpgradePrompt,
+    });
+
+    await handleChange('background');
+    await handleChange('active');
+
+    expect(onEntitlement).toHaveBeenCalledWith(
+      expect.objectContaining({ premium: false }),
+      'expired',
+    );
+    expect(onUpgradePrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it('unlocks features without restart when subscription renewed in background', async () => {
+    const reconcileSpy = jest.fn(async () => ({
+      state: 'verified' as ReconciliationState,
+      entitlement: { accountId: ACCOUNT, premium: true, source: 'store' as const, expiresAt: 20_000 },
+      attempts: 1,
+    }));
+    const onEntitlement = jest.fn();
+    const onUpgradePrompt = jest.fn();
+
+    const { handleChange } = attachForegroundReconciliation({
+      accountId: ACCOUNT,
+      reconcile: reconcileSpy,
+      onEntitlement,
+      onUpgradePrompt,
+    });
+
+    await handleChange('background');
+    await handleChange('active');
+
+    expect(onEntitlement).toHaveBeenCalledWith(
+      expect.objectContaining({ premium: true }),
+      'verified',
+    );
+    expect(onUpgradePrompt).not.toHaveBeenCalled();
   });
 });

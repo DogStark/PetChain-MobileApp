@@ -43,6 +43,7 @@ import {
   watchNotificationActions,
 } from './src/services/notificationService';
 import { reconcilePendingStellarTransactions } from './src/services/stellarStartup';
+import { reconcileSubscriptionOnForeground } from './src/services/subscriptionService';
 import updateService from './src/services/updateService';
 import { checkAppVersion } from './src/services/versionCheckService';
 import { initializeWidgetService } from './src/services/widgetService';
@@ -284,11 +285,29 @@ export const resumePendingAuthenticatedLink = async (): Promise<void> => {
   }
 };
 
+// Issue #1321: reconcile subscription status whenever the app returns to the
+// foreground so expired subscriptions lock premium features (with an upgrade
+// prompt) and renewed subscriptions unlock them without an app restart.
+const useSubscriptionReconciliation = (): void => {
+  useEffect(() => {
+    const handleAppStateChange = (nextState: AppStateStatus) => {
+      if (nextState === 'active') {
+        void reconcileSubscriptionOnForeground();
+      }
+    };
+    const subscription = AppState.addEventListener('change', handleAppStateChange);
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+};
+
 // Placeholder for the remaining startup wiring (providers, navigator, lock
 // screen, background tasks, etc.). The cold-start deep link capture above runs
 // before the auth gate, and `resumePendingAuthenticatedLink` is invoked by the
 // navigator once authentication succeeds.
 const App: React.FC = () => {
+  useSubscriptionReconciliation();
   const [appState, setAppState] = useState<AppStateStatus>(AppState.currentState);
   const { isReady } = useSplashGuard();
 
