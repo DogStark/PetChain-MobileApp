@@ -22,6 +22,7 @@ export type RootStackParamList = {
   // Future: Payment / Subscription
   Payment: { planId?: string };
   PaymentReview: { plan: SubscriptionPlan; quote?: PathPaymentQuote };
+  FiatOnRamp: { assetCode?: string; amount?: string } | undefined;
   PendingCoSign: {
     payload: CoSignPayload;
     expectedSequence: number;
