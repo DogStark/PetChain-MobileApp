@@ -34,7 +34,7 @@ p-demo-1,v-demo-1,Checkup`;
       const res = await importCsvRecords(csv);
       expect(res.imported).toBe(0);
       expect(res.errors.length).toBe(1);
-      expect(res.errors[0].message).toMatch(/Missing required column/);
+      expect(res.errors[0].error).toMatch(/Missing required column/);
     });
   });
 });

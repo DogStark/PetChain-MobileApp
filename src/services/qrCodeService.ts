@@ -1,4 +1,7 @@
+import * as FileSystem from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 import CryptoJS from 'crypto-js';
+import QRCode from 'qrcode';
 import { Share } from 'react-native';
 
 import apiClient from './apiClient';
@@ -6,6 +9,7 @@ import { getItem, removeItem, setItem } from './localDB';
 import type { Pet } from '../models/Pet';
 import {
   buildPetDeepLink,
+  buildPetEmergencyUrl,
   cacheQRPayload,
   decodePayload,
   encodePayload,
@@ -206,6 +210,43 @@ export const generateQR = async (
 export const getQRImageUrl = (qrData: string, size = 240): string => {
   const clampedSize = Math.max(120, Math.min(size, 512));
   return `${QR_IMAGE_BASE_URL}?size=${clampedSize}x${clampedSize}&data=${encodeURIComponent(qrData)}`;
+};
+
+/**
+ * Renders the pet's emergency URL as an SVG QR code entirely on-device, so the
+ * encoded pet id is never sent to a third-party image service.
+ */
+export const renderPetEmergencyQRSvg = async (petId: string): Promise<string> => {
+  if (!PET_ID_REGEX.test(petId)) {
+    throw new Error('QR generation failed: invalid pet id');
+  }
+  return QRCode.toString(buildPetEmergencyUrl(petId), {
+    type: 'svg',
+    errorCorrectionLevel: 'M',
+    margin: 2,
+  });
+};
+
+/**
+ * Writes the emergency QR as an SVG file and opens the share sheet so the
+ * owner can save or print it.
+ */
+export const sharePetEmergencyQRImage = async (petId: string, petName: string): Promise<string> => {
+  const svg = await renderPetEmergencyQRSvg(petId);
+  const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory ?? '';
+  const filePath = `${dir}pet-emergency-qr-${petId}.svg`;
+  await FileSystem.writeAsStringAsync(filePath, svg, {
+    encoding: FileSystem.EncodingType.UTF8,
+  });
+  if (!(await Sharing.isAvailableAsync())) {
+    throw new Error('Sharing is not available on this device.');
+  }
+  await Sharing.shareAsync(filePath, {
+    mimeType: 'image/svg+xml',
+    UTI: 'public.svg-image',
+    dialogTitle: `${petName}'s Emergency QR Code`,
+  });
+  return filePath;
 };
 
 export const sharePetQRCode = async (

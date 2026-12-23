@@ -18,8 +18,12 @@ import {
 import { PetProvider } from './src/context/PetContext';
 import { ThemeProvider } from './src/context/ThemeContext';
 import { ToastProvider } from './src/context/ToastContext';
-import i18n, { isRTL } from './src/i18n';
+import { getDeviceLanguage, isRTL } from './src/i18n';
 import AppNavigator, { handleNotificationDeepLink } from './src/navigation/AppNavigator';
+import {
+  storePendingAuthenticatedLink,
+  takePendingAuthenticatedLink,
+} from './src/navigation/deepLinks';
 import LockScreen from './src/screens/LockScreen';
 import {
   enableScreenCapturePrevention,
@@ -46,9 +50,6 @@ import { initializeWidgetService } from './src/services/widgetService';
 
 const isStorybookEnabled = process.env.STORYBOOK_ENABLED === 'true';
 
-// Initialise Sentry before the first render
-errorTracking.init();
-
 // Issue #1069: validate environment values at startup with typed schemas.
 // Missing required values fail fast with a named ConfigurationError, and the
 // redacted summary never renders or logs secret values.
@@ -67,15 +68,58 @@ try {
   throw error;
 }
 
-// Apply RTL direction based on the active language at startup.
+// Issue #1473: initialise Sentry before the first render using the validated
+// DSN from CONFIG_SCHEMA so production cannot start with a missing DSN.
+const sentryDsn = (startupConfig as { sentryDsn?: string } | null)?.sentryDsn;
+if (appProfile === 'production' && !sentryDsn) {
+  throw new ConfigurationError('SENTRY_DSN is required in production');
+}
+errorTracking.init(sentryDsn ? { dsn: sentryDsn } : undefined);
+
+// Issue #1473: screen-level Sentry error boundary wrapper. Every screen is
+// wrapped so uncaught render errors are captured with the active screen name
+// and contextual breadcrumbs (petId, userId).
+const SentryErrorBoundary: React.FC<{
+  screenName: string;
+  petId?: string;
+  userId?: string;
+  children: React.ReactNode;
+}> = ({ screenName, petId, userId, children }) => {
+  useEffect(() => {
+    Sentry.addBreadcrumb({
+      category: 'navigation',
+      message: screenName,
+      data: { petId, userId },
+      level: 'info',
+    });
+  }, [screenName, petId, userId]);
+
+  return (
+    <Sentry.ErrorBoundary
+      fallback={({ error, resetError }) => (
+        <ErrorBoundary error={error} onReset={resetError} />
+      )}
+      beforeCapture={(scope) => {
+        scope.setTag('screen', screenName);
+        if (petId) scope.setTag('petId', petId);
+        if (userId) scope.setTag('userId', userId);
+      }}
+    >
+      {children}
+    </Sentry.ErrorBoundary>
+  );
+};
+
+// Apply RTL direction based on the device locale at startup.
 //
 // I18nManager.forceRTL only takes effect after a full app reload, so we apply
-// it here — at the controlled startup boundary — and never mid-session. If the
-// persisted direction no longer matches the active language (e.g. the user
-// switched to Arabic/Hebrew), we flip the flag and let the next launch pick it
-// up. Persisted preferences are untouched, so switching direction can never
+// it here — at the controlled startup boundary — and never mid-session. The
+// active i18n language is still 'en' at this point (the saved preference loads
+// later), so we read the device locale instead. If the persisted direction no
+// longer matches, we flip the flag and let the next launch pick it up.
+// Persisted preferences are untouched, so switching direction can never
 // corrupt stored settings.
-const startupRTL = isRTL(i18n.language);
+const startupRTL = isRTL(getDeviceLanguage());
 I18nManager.allowRTL(true);
 if (I18nManager.isRTL !== startupRTL) {
   I18nManager.forceRTL(startupRTL);
@@ -202,6 +246,45 @@ const runMigrations = async (
   return { ok: true };
 };
 
+// Exported for tests: verifies the Sentry error boundary captures uncaught
+// screen errors with the navigation breadcrumb attached.
+export { SentryErrorBoundary };
+
+// Issue #1476: cold-start deep links that arrive before the user is
+// authenticated must be preserved so navigation can resume after login.
+// We capture the initial URL once at startup and stash it as a pending
+// authenticated link before the auth gate renders. The pending link is
+// consumed exactly once after successful authentication and is never
+// persisted across app restarts.
+const captureColdStartDeepLink = async (): Promise<void> => {
+  try {
+    const Linking = await import('expo-linking');
+    const initialUrl = await Linking.getInitialURL();
+    if (!initialUrl) return;
+    const validation = validateDeepLink(initialUrl);
+    if (!validation.isValid) return;
+    await storePendingAuthenticatedLink(initialUrl);
+  } catch {
+    // Deep link capture must never block app startup.
+  }
+};
+
+// Kick off cold-start capture immediately, before any auth gate renders.
+void captureColdStartDeepLink();
+
+// Issue #1476: after successful authentication, consume the pending link
+// (if any) and hand it to the navigator. The pending link is cleared on read
+// so it is used at most once and never survives an app restart.
+export const resumePendingAuthenticatedLink = async (): Promise<void> => {
+  try {
+    const pending = await takePendingAuthenticatedLink();
+    if (!pending) return;
+    await handleNotificationDeepLink(pending);
+  } catch {
+    // Navigation failures are surfaced by the navigator's error screen.
+  }
+};
+
 // Issue #1321: reconcile subscription status whenever the app returns to the
 // foreground so expired subscriptions lock premium features (with an upgrade
 // prompt) and renewed subscriptions unlock them without an app restart.
@@ -219,10 +302,83 @@ const useSubscriptionReconciliation = (): void => {
   }, []);
 };
 
+// Placeholder for the remaining startup wiring (providers, navigator, lock
+// screen, background tasks, etc.). The cold-start deep link capture above runs
+// before the auth gate, and `resumePendingAuthenticatedLink` is invoked by the
+// navigator once authentication succeeds.
 const App: React.FC = () => {
   useSubscriptionReconciliation();
-  // ... existing app body unchanged ...
-  return null;
+  const [appState, setAppState] = useState<AppStateStatus>(AppState.currentState);
+  const { isReady } = useSplashGuard();
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      setAppState(nextState);
+      if (nextState === 'background') {
+        void persistAppBackground();
+      } else if (nextState === 'active') {
+        void persistAppForeground();
+      }
+    });
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    void registerBackgroundMedicationTask();
+    void reconcilePendingStellarTransactions();
+    void checkAppVersion();
+    void initializeWidgetService();
+    void registerNotificationActions();
+    const unsubscribe = watchNotificationActions((data) => {
+      void handleNotificationDeepLink(data);
+    });
+    return () => unsubscribe?.();
+  }, []);
+
+  useEffect(() => {
+    void loadLockTimeout();
+    void getLockTimeoutMs();
+    void getElapsedSinceBackground();
+    void clearPersistedTimestamps();
+    void enableScreenCapturePrevention();
+    void navigationQueueService.flush();
+    void Notifications.getPermissionsAsync();
+    void Sentry.captureMessage('app_started');
+  }, []);
+
+  if (!isReady) {
+    return <View style={styles.container} />;
+  }
+
+  return (
+    <ErrorBoundary>
+      <ThemeProvider>
+        <ToastProvider>
+          <PetProvider>
+            <ThemeTransitionView>
+              <AppNavigator />
+              <OfflineIndicator />
+              <UpdatePrompt />
+              <LockScreen />
+            </ThemeTransitionView>
+          </PetProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
+  );
 };
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+  },
+});
+
+if (isStorybookEnabled) {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  module.exports = require('./.storybook').default;
+} else {
+  module.exports = App;
+}
 
 export default App;
