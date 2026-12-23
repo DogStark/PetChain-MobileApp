@@ -3,6 +3,7 @@
  * and syncs status with the backend.
  */
 
+import { AppState, type AppStateStatus } from 'react-native';
 import * as IAP from 'expo-in-app-purchases';
 
 import apiClient from './apiClient';
@@ -56,6 +57,70 @@ async function fetchBackendStatus(): Promise<SubscriptionStatus> {
   } catch {
     return FREE_STATUS;
   }
+}
+
+// ─── Foreground reconciliation ────────────────────────────────────────────────
+
+type SubscriptionListener = (status: SubscriptionStatus) => void;
+
+const listeners = new Set<SubscriptionListener>();
+let appStateSubscription: { remove: () => void } | null = null;
+let lastAppState: AppStateStatus = AppState.currentState;
+let reconcileInFlight: Promise<SubscriptionStatus> | null = null;
+
+function notifyListeners(status: SubscriptionStatus): void {
+  listeners.forEach((listener) => {
+    try {
+      listener(status);
+    } catch {
+      // Listener errors must not break reconciliation for other subscribers.
+    }
+  });
+}
+
+/**
+ * Fetch the latest subscription status from the backend and notify listeners.
+ * Used on app foreground to reflect expirations/renewals without a restart.
+ */
+async function reconcileSubscription(): Promise<SubscriptionStatus> {
+  if (reconcileInFlight) return reconcileInFlight;
+  reconcileInFlight = fetchBackendStatus()
+    .then((status) => {
+      notifyListeners(status);
+      return status;
+    })
+    .finally(() => {
+      reconcileInFlight = null;
+    });
+  return reconcileInFlight;
+}
+
+function handleAppStateChange(nextState: AppStateStatus): void {
+  const wasBackground = lastAppState !== 'active';
+  lastAppState = nextState;
+  if (nextState === 'active' && wasBackground) {
+    void reconcileSubscription();
+  }
+}
+
+/**
+ * Subscribe to subscription status updates. When the first listener is added,
+ * an AppState listener is registered so returning to foreground triggers a
+ * reconciliation fetch. Returns an unsubscribe function.
+ */
+function addSubscriptionListener(listener: SubscriptionListener): () => void {
+  listeners.add(listener);
+  if (!appStateSubscription) {
+    lastAppState = AppState.currentState;
+    appStateSubscription = AppState.addEventListener('change', handleAppStateChange);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && appStateSubscription) {
+      appStateSubscription.remove();
+      appStateSubscription = null;
+    }
+  };
 }
 
 // ─── IAP helpers ──────────────────────────────────────────────────────────────
@@ -137,6 +202,8 @@ export default {
   purchasePlan,
   restorePurchases,
   fetchBackendStatus,
+  reconcileSubscription,
+  addSubscriptionListener,
   disconnect,
   FREE_PET_LIMIT,
 };

@@ -122,6 +122,16 @@ const ReferralScreen: React.FC = () => {
     return `${diffDays} days ago`;
   }
 
+  const activeCredits = stats?.credits.filter((c) => c.status === 'active') ?? [];
+
+  function formatExpiry(expiresAt: string): string {
+    return new Date(expiresAt).toLocaleDateString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    });
+  }
+
   return (
     <ScrollView
       style={styles.container}
@@ -185,6 +195,25 @@ const ReferralScreen: React.FC = () => {
         <TouchableOpacity style={styles.primaryButton} onPress={() => void shareCode()}>
           <Text style={styles.primaryButtonText}>🔗 Share Referral Link</Text>
         </TouchableOpacity>
+      </View>
+
+      {/* ── Earned credits and expiry dates ── */}
+      <View style={styles.card}>
+        <Text style={styles.sectionTitle}>🎁 Credits</Text>
+        <Text style={styles.pendingDesc}>
+          {stats?.earnedPremiumDays ?? 0} Premium days earned · {stats?.availablePremiumDays ?? 0}{' '}
+          available. Credits expire 12 months after they are earned.
+        </Text>
+        {activeCredits.length > 0 ? (
+          activeCredits.map((credit) => (
+            <View key={credit.id} style={styles.pendingRow}>
+              <Text style={styles.referralName}>+{credit.amount} Premium days</Text>
+              <Text style={styles.referralDate}>expires {formatExpiry(credit.expiresAt)}</Text>
+            </View>
+          ))
+        ) : (
+          <Text style={styles.emptyText}>No active credits yet.</Text>
+        )}
       </View>
 
       {/* ── Successful referrals list ── */}

@@ -29,6 +29,7 @@ import {
   type WalletActivity,
 } from '../services/walletActivityFilterService';
 import { validateExpenseDateRange } from '../services/expenseExportService';
+import { useSecureScreen } from '../utils/secureScreen';
 
 /**
  * Default clipboard timeout (ms) for copied identifiers.
@@ -52,6 +53,7 @@ interface CopyTarget {
 }
 
 const WalletScreen: React.FC = () => {
+  useSecureScreen();
   const { wallet, records } = useWallet();
   const [lastCopied, setLastCopied] = useState<string | null>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);

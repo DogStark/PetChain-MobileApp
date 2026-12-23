@@ -1,0 +1,74 @@
+name: Startup Performance Budget
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main]
+
+jobs:
+  startup-budget:
+    name: Enforce startup performance budget
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run startup benchmark
+        id: benchmark
+        env:
+          STARTUP_BUDGET_MS: ${{ vars.STARTUP_BUDGET_MS || '2000' }}
+          STARTUP_BASELINE_PATH: ${{ vars.STARTUP_BASELINE_PATH || 'performance/startup-baseline.json' }}
+        run: |
+          set -euo pipefail
+          mkdir -p performance
+          if [ ! -f "$STARTUP_BASELINE_PATH" ]; then
+            echo '{"coldStartMs": 0, "updatedAt": null}' > "$STARTUP_BASELINE_PATH"
+          fi
+          npx ts-node --compiler-options '{"module":"commonjs"}' scripts/startupBenchmark.ts \
+            --budget "$STARTUP_BUDGET_MS" \
+            --baseline "$STARTUP_BASELINE_PATH" \
+            --output performance/startup-result.json
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: startup-benchmark-results
+          path: performance/startup-result.json
+          if-no-files-found: ignore
+
+      - name: Compare against baseline
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -f performance/startup-result.json ] && [ -f "${STARTUP_BASELINE_PATH:-performance/startup-baseline.json}" ]; then
+            node -e "
+              const fs = require('fs');
+              const result = JSON.parse(fs.readFileSync('performance/startup-result.json', 'utf8'));
+              const baseline = JSON.parse(fs.readFileSync(process.env.STARTUP_BASELINE_PATH || 'performance/startup-baseline.json', 'utf8'));
+              const budget = Number(process.env.STARTUP_BUDGET_MS || 2000);
+              const coldStart = Number(result.coldStartMs || 0);
+              const prev = Number(baseline.coldStartMs || 0);
+              console.log('Cold start: ' + coldStart + 'ms (budget: ' + budget + 'ms, baseline: ' + prev + 'ms)');
+              if (coldStart > budget) {
+                console.error('Startup budget exceeded: ' + coldStart + 'ms > ' + budget + 'ms');
+                process.exit(1);
+              }
+              if (prev > 0 && coldStart > prev * 1.1) {
+                console.error('Startup regression detected: ' + coldStart + 'ms vs baseline ' + prev + 'ms');
+                process.exit(1);
+              }
+            "
+          fi

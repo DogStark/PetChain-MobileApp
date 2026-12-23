@@ -32,6 +32,27 @@ export interface HouseholdInvitationAcceptResult {
   updatedAt: string;
 }
 
+export interface HouseholdCaregiver {
+  id: string;
+  name: string;
+  role?: string;
+  isPrimaryOwner?: boolean;
+}
+
+export interface CaregiverAssignmentAudit {
+  id: string;
+  taskId: string;
+  taskType: 'medication' | 'weight_check' | 'exercise' | 'recurring_task';
+  previousCaregiverId?: string | null;
+  nextCaregiverId?: string | null;
+  previousCaregiverName?: string | null;
+  nextCaregiverName?: string | null;
+  changedAt: string;
+  reason?: string;
+}
+
+const assignmentAudit: CaregiverAssignmentAudit[] = [];
+
 // ─── Endpoints ────────────────────────────────────────────────────────────────
 
 const FAMILY_SHARING_ENDPOINTS = {
@@ -118,4 +139,45 @@ export async function declineHouseholdInvitation(token: string): Promise<void> {
   } catch (error) {
     throw toHouseholdInvitationError(error);
   }
+}
+
+/** Fetch household/family-sharing members for caregiver assignment dropdowns. */
+export async function getHouseholdCaregivers(): Promise<HouseholdCaregiver[]> {
+  try {
+    const response = await apiClient.get<{ data?: HouseholdCaregiver[] } | HouseholdCaregiver[]>(
+      '/family-sharing/members',
+    );
+    const payload = response.data as { data?: HouseholdCaregiver[] } | HouseholdCaregiver[];
+    const members = Array.isArray(payload) ? payload : (payload.data ?? []);
+    return members.filter((m) => Boolean(m?.id));
+  } catch {
+    // Offline/unauthorized fallback: keep task creation usable.
+    return [];
+  }
+}
+
+export function getPrimaryOwnerFallback(caregivers: HouseholdCaregiver[]): HouseholdCaregiver | null {
+  return caregivers.find((c) => c.isPrimaryOwner) ?? caregivers[0] ?? null;
+}
+
+export function getCaregiverAssignmentAudit(): CaregiverAssignmentAudit[] {
+  return [...assignmentAudit];
+}
+
+/** Record caregiver assignment/reassignment in the audit trail. */
+export async function recordCaregiverAssignment(
+  entry: Omit<CaregiverAssignmentAudit, 'id' | 'changedAt'> & { changedAt?: string },
+): Promise<CaregiverAssignmentAudit> {
+  const record: CaregiverAssignmentAudit = {
+    id: `assign-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    changedAt: entry.changedAt ?? new Date().toISOString(),
+    ...entry,
+  };
+  assignmentAudit.push(record);
+  try {
+    await apiClient.post('/audit-trail/caregiver-assignments', record);
+  } catch {
+    // Local audit record is retained when backend logging is unavailable.
+  }
+  return record;
 }

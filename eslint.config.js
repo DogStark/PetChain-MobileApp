@@ -7,6 +7,7 @@ const reactHooksPlugin = require('eslint-plugin-react-hooks');
 const importPlugin = require('eslint-plugin-import');
 const prettierPlugin = require('eslint-plugin-prettier');
 const securityPlugin = require('eslint-plugin-security');
+const secureScreenRules = require('./eslint-rules/require-secure-screen');
 let a11yPlugin;
 try {
   a11yPlugin = require('eslint-plugin-react-native-a11y');
@@ -123,6 +124,16 @@ module.exports = tseslint.config(
             'react-native-a11y/no-nested-touchables': 'error',
           }
         : {}),
+    },
+  },
+
+  // Screens that handle sensitive data must block screen capture (useSecureScreen).
+  {
+    files: ['src/screens/**/*.{ts,tsx}'],
+    ignores: ['**/__tests__/**', '**/*.test.{ts,tsx}'],
+    plugins: { local: { rules: secureScreenRules.rules } },
+    rules: {
+      'local/require-secure-screen': 'warn',
     },
   },
 

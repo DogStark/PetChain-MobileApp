@@ -29,10 +29,11 @@ export interface CsvRow {
 export interface RowError {
   row: number;
   field: string;
-  message: string;
+  error: string;
 }
 
 export interface ImportResult {
+  totalRows: number;
   imported: number;
   skipped: number;
   errors: RowError[];
@@ -78,31 +79,31 @@ export function validateRow(row: CsvRow, rowIndex: number): RowError[] {
   const errors: RowError[] = [];
 
   if (!row.petId?.trim())
-    errors.push({ row: rowIndex, field: 'petId', message: 'petId is required' });
+    errors.push({ row: rowIndex, field: 'petId', error: 'petId is required' });
   if (!row.vetId?.trim())
-    errors.push({ row: rowIndex, field: 'vetId', message: 'vetId is required' });
+    errors.push({ row: rowIndex, field: 'vetId', error: 'vetId is required' });
 
   if (!row.type?.trim()) {
-    errors.push({ row: rowIndex, field: 'type', message: 'type is required' });
+    errors.push({ row: rowIndex, field: 'type', error: 'type is required' });
   } else if (!VALID_TYPES.includes(row.type.trim().toLowerCase() as RecordType)) {
     errors.push({
       row: rowIndex,
       field: 'type',
-      message: `type must be one of: ${VALID_TYPES.join(', ')}`,
+      error: `type must be one of: ${VALID_TYPES.join(', ')}`,
     });
   }
 
   if (!row.visitDate?.trim()) {
-    errors.push({ row: rowIndex, field: 'visitDate', message: 'visitDate is required' });
+    errors.push({ row: rowIndex, field: 'visitDate', error: 'visitDate is required' });
   } else if (!ISO_DATE.test(row.visitDate.trim())) {
-    errors.push({ row: rowIndex, field: 'visitDate', message: 'visitDate must be YYYY-MM-DD' });
+    errors.push({ row: rowIndex, field: 'visitDate', error: 'visitDate must be YYYY-MM-DD' });
   }
 
   if (row.nextVisitDate?.trim() && !ISO_DATE.test(row.nextVisitDate.trim())) {
     errors.push({
       row: rowIndex,
       field: 'nextVisitDate',
-      message: 'nextVisitDate must be YYYY-MM-DD',
+      error: 'nextVisitDate must be YYYY-MM-DD',
     });
   }
 
@@ -130,7 +131,7 @@ async function anchorBatch(records: StoredMedicalRecord[]): Promise<string> {
 export async function importCsvRecords(csvText: string): Promise<ImportResult> {
   const rows = parseCsv(csvText);
   if (rows.length === 0) {
-    return { imported: 0, skipped: 0, errors: [], records: [], txHashes: [] };
+    return { totalRows: 0, imported: 0, skipped: 0, errors: [], records: [], txHashes: [] };
   }
 
   // First row is header
@@ -139,9 +140,10 @@ export async function importCsvRecords(csvText: string): Promise<ImportResult> {
   for (const col of required) {
     if (!header.includes(col)) {
       return {
+        totalRows: rows.length - 1,
         imported: 0,
         skipped: rows.length - 1,
-        errors: [{ row: 0, field: col, message: `Missing required column: ${col}` }],
+        errors: [{ row: 0, field: col, error: `Missing required column: ${col}` }],
         records: [],
         txHashes: [],
       };
@@ -150,7 +152,14 @@ export async function importCsvRecords(csvText: string): Promise<ImportResult> {
 
   const idx = (name: string) => header.indexOf(name);
 
-  const result: ImportResult = { imported: 0, skipped: 0, errors: [], records: [], txHashes: [] };
+  const result: ImportResult = {
+    totalRows: rows.length - 1,
+    imported: 0,
+    skipped: 0,
+    errors: [],
+    records: [],
+    txHashes: [],
+  };
 
   for (let i = 1; i < rows.length; i++) {
     const cols = rows[i];

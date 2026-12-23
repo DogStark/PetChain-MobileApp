@@ -1,3 +1,4 @@
+import GeofenceZonesSection from '../components/GeofenceZonesSection';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
@@ -317,6 +318,7 @@ const PetProfileScreen: React.FC<Props> = ({ petId, onBack }) => {
             </Text>
           </View>
         ) : null}
+        {pet.id ? <GeofenceZonesSection petId={pet.id} /> : null}
       </ScrollView>
     </View>
   );

@@ -222,6 +222,19 @@ export async function getQuarantinedRecords(): Promise<QuarantinedRecord[]> {
     }));
 }
 
+/**
+ * Remove every cache record in every namespace (all accounts, all versions,
+ * plus quarantined and migration-marker keys). Called on sign-out so the next
+ * account on this device can never read the previous account's cached data.
+ */
+export async function clearAllCacheNamespaces(): Promise<void> {
+  const allKeys = await AsyncStorage.getAllKeys();
+  const keys = allKeys.filter((key) => key.startsWith(`${NAMESPACE_PREFIX}:`));
+  if (keys.length > 0) {
+    await AsyncStorage.multiRemove(keys);
+  }
+}
+
 /** Clear all cache records for an account in the current namespace. */
 export async function clearAccountCache(accountId: string): Promise<void> {
   const allKeys = await AsyncStorage.getAllKeys();

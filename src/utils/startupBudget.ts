@@ -81,11 +81,55 @@ export interface BudgetCheckResult {
   violations: string[];
 }
 
+/**
+ * Environment-level overrides for the startup budget. Values are read from
+ * `process.env` so CI (or a local run) can tighten/loosen the gate per
+ * environment without editing the committed defaults. Each override is a
+ * multiplier applied to the base budget, e.g. `STARTUP_BUDGET_SCALE=1.5`.
+ */
+export interface StartupBudgetOverrides {
+  /** Multiplier applied to timeToInteractiveMs (default 1). */
+  timeScale?: number;
+  /** Multiplier applied to residentMemoryMiB (default 1). */
+  memoryScale?: number;
+}
+
+function parsePositiveNumber(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+/**
+ * Resolve per-environment budget overrides from `process.env`. Returns an
+ * empty object when no overrides are configured so callers can fall back to
+ * the committed defaults.
+ */
+export function getStartupBudgetOverrides(
+  env: Record<string, string | undefined> = process.env,
+): StartupBudgetOverrides {
+  const overrides: StartupBudgetOverrides = {};
+  const timeScale = parsePositiveNumber(env.STARTUP_BUDGET_TIME_SCALE);
+  const memoryScale = parsePositiveNumber(env.STARTUP_BUDGET_MEMORY_SCALE);
+  if (timeScale !== undefined) overrides.timeScale = timeScale;
+  if (memoryScale !== undefined) overrides.memoryScale = memoryScale;
+  return overrides;
+}
+
+function applyOverrides(budget: StartupBudget, overrides: StartupBudgetOverrides): StartupBudget {
+  return {
+    timeToInteractiveMs: Math.round(budget.timeToInteractiveMs * (overrides.timeScale ?? 1)),
+    residentMemoryMiB: Math.round(budget.residentMemoryMiB * (overrides.memoryScale ?? 1)),
+  };
+}
+
 export function getStartupBudget(
   phase: StartupPhase,
   platform: typeof Platform.OS = Platform.OS,
+  overrides: StartupBudgetOverrides = getStartupBudgetOverrides(),
 ): StartupBudget {
-  return (STARTUP_BUDGETS[platform] ?? STARTUP_BUDGETS.android)[phase];
+  const base = (STARTUP_BUDGETS[platform] ?? STARTUP_BUDGETS.android)[phase];
+  return applyOverrides(base, overrides);
 }
 
 /**
@@ -162,12 +206,14 @@ export function assertStartupBudgets(measurements: StartupMeasurement[]): Budget
     const detail = failing.flatMap((r) => r.violations).join('\n  - ');
     throw new Error(`Startup budget regression detected:\n  - ${detail}`);
   }
+}
   return results;
 }
 
 export default {
   STARTUP_BUDGETS,
   REGRESSION_TOLERANCE,
+  getStartupBudgetOverrides,
   getStartupBudget,
   checkStartupBudget,
   reportStartupMeasurement,

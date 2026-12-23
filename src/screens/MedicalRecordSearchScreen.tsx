@@ -11,7 +11,11 @@ import {
 } from 'react-native';
 
 import { HeaderOfflineStatus, useOfflineStatus } from '../components/OfflineIndicator';
-import { searchMedicalRecords, type MedicalRecord } from '../services/medicalRecordService';
+import {
+  searchIndexedMedicalRecords,
+  type MedicalRecordSearchFilters,
+  type MedicalRecordSearchHit,
+} from '../services/medicalRecordSearchIndex';
 import {
   addRecentSearch,
   getRecentSearches,
@@ -25,16 +29,29 @@ interface Props {
 
 const DEBOUNCE_MS = 300;
 const MAX_RECENT = 10;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const TYPE_FILTERS: Array<{ label: string; value: MedicalRecordSearchFilters['type'] }> = [
+  { label: 'All', value: undefined },
+  { label: 'Vaccination', value: 'vaccination' },
+  { label: 'Treatment', value: 'treatment' },
+  { label: 'Diagnosis', value: 'diagnosis' },
+];
 
-/** Highlight matching query text within a string. */
+/** Highlight every query word within a string. */
 function HighlightedText({ text, query, style }: { text: string; query: string; style?: object }) {
-  if (!query.trim() || !text) return <Text style={style}>{text}</Text>;
+  const terms = query.trim().split(/\s+/).filter(Boolean);
+  if (terms.length === 0 || !text) return <Text style={style}>{text}</Text>;
 
-  const parts = text.split(new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi'));
+  // Splitting on a capture group puts matches at odd indices.
+  const pattern = new RegExp(
+    `(${terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`,
+    'gi',
+  );
+  const parts = text.split(pattern);
   return (
     <Text style={style}>
       {parts.map((part, i) =>
-        part.toLowerCase() === query.toLowerCase() ? (
+        i % 2 === 1 ? (
           <Text key={i} style={styles.highlight}>
             {part}
           </Text>
@@ -48,11 +65,14 @@ function HighlightedText({ text, query, style }: { text: string; query: string; 
 
 const MedicalRecordSearchScreen: React.FC<Props> = ({ petId, onBack }) => {
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<MedicalRecord[]>([]);
+  const [results, setResults] = useState<MedicalRecordSearchHit[]>([]);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [showRecents, setShowRecents] = useState(false);
+  const [filters, setFilters] = useState<MedicalRecordSearchFilters>({});
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
   const offlineStatus = useOfflineStatus();
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -61,7 +81,7 @@ const MedicalRecordSearchScreen: React.FC<Props> = ({ petId, onBack }) => {
   }, []);
 
   const runSearch = useCallback(
-    async (q: string) => {
+    async (q: string, activeFilters: MedicalRecordSearchFilters = filters) => {
       if (!q.trim()) {
         setResults([]);
         setSearched(false);
@@ -71,7 +91,7 @@ const MedicalRecordSearchScreen: React.FC<Props> = ({ petId, onBack }) => {
       setSearched(true);
       setShowRecents(false);
       try {
-        const data = await searchMedicalRecords(petId, q);
+        const data = await searchIndexedMedicalRecords(petId, q, activeFilters);
         setResults(data);
         await addRecentSearch(q);
         const updated = await getRecentSearches();
@@ -82,7 +102,7 @@ const MedicalRecordSearchScreen: React.FC<Props> = ({ petId, onBack }) => {
         setLoading(false);
       }
     },
-    [petId],
+    [petId, filters],
   );
 
   const handleChangeText = (text: string) => {
@@ -98,32 +118,54 @@ const MedicalRecordSearchScreen: React.FC<Props> = ({ petId, onBack }) => {
     void runSearch(q);
   };
 
+  const applyFilters = (next: MedicalRecordSearchFilters) => {
+    setFilters(next);
+    if (query.trim()) void runSearch(query, next);
+  };
+
+  const handleStartDateChange = (text: string) => {
+    setStartDate(text);
+    applyFilters({ ...filters, startDate: ISO_DATE.test(text) ? text : undefined });
+  };
+
+  const handleEndDateChange = (text: string) => {
+    setEndDate(text);
+    applyFilters({ ...filters, endDate: ISO_DATE.test(text) ? text : undefined });
+  };
+
   const handleRemoveRecent = async (q: string) => {
     const updated = await removeRecentSearch(q);
     setRecentSearches(updated.slice(0, MAX_RECENT));
   };
 
   const renderItem = useCallback(
-    ({ item }: { item: MedicalRecord }) => (
-      <View style={styles.card} accessibilityRole="text">
-        <View style={styles.cardRow}>
-          <Text style={styles.badge}>{item.type}</Text>
-          <Text style={styles.date}>{new Date(item.date).toLocaleDateString()}</Text>
+    ({ item }: { item: MedicalRecordSearchHit }) => {
+      const { record } = item;
+      return (
+        <View style={styles.card} accessibilityRole="text">
+          <View style={styles.cardRow}>
+            <Text style={styles.badge}>{record.type}</Text>
+            <Text style={styles.date}>{new Date(record.date).toLocaleDateString()}</Text>
+          </View>
+          {item.excerpt ? (
+            <HighlightedText text={item.excerpt} query={query} style={styles.notes} />
+          ) : null}
+          {record.veterinarian ? (
+            <HighlightedText
+              text={`Vet: ${record.veterinarian}`}
+              query={query}
+              style={styles.meta}
+            />
+          ) : null}
+          {record.documents?.length ? (
+            <Text style={styles.meta}>
+              {record.documents.length} attachment{record.documents.length === 1 ? '' : 's'}
+            </Text>
+          ) : null}
+          {!offlineStatus?.isOnline ? <Text style={styles.cachedChip}>Cached</Text> : null}
         </View>
-        {item.notes ? (
-          <HighlightedText text={item.notes} query={query} style={styles.notes} />
-        ) : null}
-        {item.veterinarian ? (
-          <HighlightedText text={`Vet: ${item.veterinarian}`} query={query} style={styles.meta} />
-        ) : null}
-        {item.documents?.length ? (
-          <Text style={styles.meta}>
-            {item.documents.length} attachment{item.documents.length === 1 ? '' : 's'}
-          </Text>
-        ) : null}
-        {!offlineStatus?.isOnline ? <Text style={styles.cachedChip}>Cached</Text> : null}
-      </View>
-    ),
+      );
+    },
     [offlineStatus?.isOnline, query],
   );
 
@@ -180,6 +222,48 @@ const MedicalRecordSearchScreen: React.FC<Props> = ({ petId, onBack }) => {
         )}
       </View>
 
+      <View style={styles.filterBar}>
+        <View style={styles.chipRow}>
+          {TYPE_FILTERS.map((option) => {
+            const active = filters.type === option.value;
+            return (
+              <TouchableOpacity
+                key={option.label}
+                style={[styles.chip, active && styles.chipActive]}
+                onPress={() => applyFilters({ ...filters, type: option.value })}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                testID={`type-filter-${option.label.toLowerCase()}`}
+              >
+                <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                  {option.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+        <View style={styles.dateRow}>
+          <TextInput
+            style={styles.dateInput}
+            placeholder="From YYYY-MM-DD"
+            value={startDate}
+            onChangeText={handleStartDateChange}
+            autoCapitalize="none"
+            accessibilityLabel="Start date"
+            testID="start-date-input"
+          />
+          <TextInput
+            style={styles.dateInput}
+            placeholder="To YYYY-MM-DD"
+            value={endDate}
+            onChangeText={handleEndDateChange}
+            autoCapitalize="none"
+            accessibilityLabel="End date"
+            testID="end-date-input"
+          />
+        </View>
+      </View>
+
       {showRecents && recentSearches.length > 0 && (
         <View style={styles.recentsContainer}>
           <Text style={styles.recentsTitle}>Recent Searches</Text>
@@ -208,7 +292,7 @@ const MedicalRecordSearchScreen: React.FC<Props> = ({ petId, onBack }) => {
       ) : (
         <FlatList
           data={results}
-          keyExtractor={(r) => r.id}
+          keyExtractor={(hit) => hit.record.id}
           renderItem={renderItem}
           contentContainerStyle={styles.list}
           ListEmptyComponent={
@@ -323,6 +407,36 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     paddingHorizontal: 7,
     paddingVertical: 2,
+  },
+  filterBar: {
+    backgroundColor: '#fff',
+    borderBottomWidth: 1,
+    borderBottomColor: '#e0e0e0',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 8,
+  },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  chip: {
+    borderWidth: 1,
+    borderColor: '#ddd',
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  chipActive: { backgroundColor: '#e8f5e9', borderColor: '#4CAF50' },
+  chipText: { fontSize: 12, color: '#666' },
+  chipTextActive: { color: '#4CAF50', fontWeight: '700' },
+  dateRow: { flexDirection: 'row', gap: 8 },
+  dateInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: '#ddd',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 12,
+    backgroundColor: '#fafafa',
   },
   empty: { textAlign: 'center', color: '#999', marginTop: 40, fontSize: 15 },
 });

@@ -996,6 +996,7 @@ export async function clearAllData(): Promise<void> {
     await db.runAsync(`DELETE FROM health_metrics`);
     await db.runAsync(`DELETE FROM appointments`);
     await db.runAsync(`DELETE FROM soap_note_drafts`);
+    await db.runAsync(`DELETE FROM health_thresholds`);
   });
 }
 
