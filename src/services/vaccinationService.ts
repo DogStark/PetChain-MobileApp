@@ -96,3 +96,31 @@ export const exportVaccinationCertificate = async (petId: string): Promise<strin
 export const getRemindersForTransfer = async (petId: string): Promise<VaccinationReminder[]> => {
   return getVaccinationReminders(petId);
 };
+
+export interface CertificateSharedField {
+  label: string;
+  value: string;
+}
+
+/** Lists the data fields a shared vaccination certificate will contain. */
+export const getCertificateSharedFields = (
+  pet: { petId: string; petName: string; species: string; ownerName: string },
+  reminders: VaccinationReminder[],
+): CertificateSharedField[] => [
+  { label: 'Pet name', value: pet.petName },
+  { label: 'Species', value: pet.species },
+  { label: 'Owner name', value: pet.ownerName },
+  {
+    label: 'Vaccinations',
+    value: reminders.map((r) => r.vaccineName).join(', ') || 'None',
+  },
+  {
+    label: 'Administered dates',
+    value:
+      reminders
+        .map((r) => r.lastAdministeredDate)
+        .filter((d): d is string => !!d)
+        .join(', ') || 'None',
+  },
+  { label: 'Certificate ID (hash)', value: 'Included' },
+];

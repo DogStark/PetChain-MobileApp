@@ -8,7 +8,7 @@ import {
   type PetEditPermissionResponse,
   type UpdatePetRequest,
 } from '../../backend/types/api';
-import { updatePet } from './petService';
+import { updatePet, type Pet } from './petService';
 
 export type PetProfileField = keyof UpdatePetRequest;
 export type ConflictChoice = 'local' | 'server';
@@ -293,3 +293,26 @@ export async function discardPetProfileMerge(
 }
 
 export const petProfileMergeFields = EDITABLE_FIELDS;
+
+function normalizeIdentity(text: string): string {
+  return text.trim().toLowerCase();
+}
+
+/**
+ * Returns existing pets with the same name, species and owner as a pet that is
+ * about to be registered, so the UI can warn about accidental double-entry.
+ */
+export function findPossibleDuplicatePets(
+  candidate: { name: string; species: string; ownerId: string },
+  existingPets: Pet[],
+): Pet[] {
+  const name = normalizeIdentity(candidate.name);
+  const species = normalizeIdentity(candidate.species);
+  if (!name || !species) return [];
+  return existingPets.filter(
+    (pet) =>
+      pet.ownerId === candidate.ownerId &&
+      normalizeIdentity(pet.name) === name &&
+      normalizeIdentity(pet.species) === species,
+  );
+}

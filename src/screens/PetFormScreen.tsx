@@ -11,10 +11,12 @@ import {
   View,
 } from 'react-native';
 
+import DuplicatePetWarningModal from '../components/DuplicatePetWarningModal';
 import MultiStepFormHeader from '../components/MultiStepFormHeader';
 import { useMultiStepFormFocus } from '../hooks/useMultiStepFormFocus';
 import type { Species } from '../models/Pet';
 import breedInsightsService, { type BreedInsight } from '../services/breedInsightsService';
+import { findPossibleDuplicatePets } from '../services/petProfileMergeService';
 import petService, { type Pet } from '../services/petService';
 import { parseWeightToKg, weightUnit } from '../utils/localeValues';
 import { getPhoto, removePhoto, savePhoto } from '../utils/petPhotoStore';
@@ -54,6 +56,8 @@ interface Props {
   ownerId?: string;
   onBack: () => void;
   onSaved: (pet: Pet) => void;
+  /** Optional: open an existing pet profile from the duplicate warning. */
+  onOpenExistingPet?: (pet: Pet) => void;
 }
 
 interface FormState {
@@ -82,7 +86,7 @@ const getBreedImageSource = (breed: BreedInsight): { uri: string } | null => {
   };
 };
 
-const PetFormScreen: React.FC<Props> = ({ pet, ownerId = '', onBack, onSaved }) => {
+const PetFormScreen: React.FC<Props> = ({ pet, ownerId = '', onBack, onSaved, onOpenExistingPet }) => {
   const isEdit = !!pet;
   const [form, setForm] = useState<FormState>(
     pet
@@ -237,7 +241,27 @@ const PetFormScreen: React.FC<Props> = ({ pet, ownerId = '', onBack, onSaved }) 
     goNext();
   };
 
+  const [duplicates, setDuplicates] = useState<Pet[]>([]);
+
   const handleSave = async () => {
+    if (!isEdit && form.name.trim() && form.species.trim()) {
+      try {
+        const found = findPossibleDuplicatePets(
+          { name: form.name, species: form.species, ownerId },
+          await petService.getAllPets(),
+        );
+        if (found.length > 0) {
+          setDuplicates(found);
+          return;
+        }
+      } catch {
+        // Duplicate check is best-effort; never block registration on it.
+      }
+    }
+    await performSave();
+  };
+
+  const performSave = async () => {
     if (!form.name.trim()) {
       focusFirstError('name', 'Name is required.', 0);
       return;
@@ -627,6 +651,23 @@ const PetFormScreen: React.FC<Props> = ({ pet, ownerId = '', onBack, onSaved }) 
           ))}
         </View>
       </ScrollView>
+      <DuplicatePetWarningModal
+        visible={duplicates.length > 0}
+        duplicates={duplicates}
+        onDismiss={() => setDuplicates([])}
+        onProceed={() => {
+          setDuplicates([]);
+          void performSave();
+        }}
+        onOpenExisting={
+          onOpenExistingPet
+            ? (existing) => {
+                setDuplicates([]);
+                onOpenExistingPet(existing);
+              }
+            : undefined
+        }
+      />
     </View>
   );
 };

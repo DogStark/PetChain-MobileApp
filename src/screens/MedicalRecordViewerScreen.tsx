@@ -23,6 +23,8 @@ import {
   type RecordFilters,
 } from '../services/medicalRecordService';
 import sessionMonitoringService from '../services/sessionMonitoringService';
+import VetCredentialExpiryBanner from '../components/VetCredentialExpiryBanner';
+import { getVetCredentialStatus, type VetCredentialStatus } from '../services/vetService';
 import { useSecureScreen } from '../utils/secureScreen';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -83,6 +85,20 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
   const [isSearchMode, setIsSearchMode] = useState(false);
   const [detailRecord, setDetailRecord] = useState<MedicalRecord | null>(null);
   const [filtersVisible, setFiltersVisible] = useState(false);
+  const [vetCredential, setVetCredential] = useState<VetCredentialStatus | null>(null);
+
+  useEffect(() => {
+    setVetCredential(null);
+    const vetId = (detailRecord as { vetId?: string } | null)?.vetId;
+    if (!vetId) return;
+    let cancelled = false;
+    getVetCredentialStatus(vetId)
+      .then((status) => !cancelled && setVetCredential(status))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [detailRecord]);
 
   // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -545,6 +561,7 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
                 const record = detailRecord as ExtendedRecord;
                 return (
                   <>
+                    {vetCredential ? <VetCredentialExpiryBanner status={vetCredential} /> : null}
                     <DetailRow label="Type" value={detailRecord.type} />
                     <DetailRow
                       label="Date"
