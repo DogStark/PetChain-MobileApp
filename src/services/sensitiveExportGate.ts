@@ -9,6 +9,7 @@
 import api from './api';
 import { authenticateWithBiometrics } from './biometricService';
 import { isPermissionDenied } from './offlineServerCache';
+import { redactSharePayload, type OptInPiiField } from './shareSheetRedaction';
 import { networkMonitor } from '../utils/networkMonitor';
 
 /** What to do when biometrics are unavailable or not enrolled. */
@@ -66,4 +67,12 @@ export async function requireExportReauth(
     default:
       return deny('error');
   }
+}
+
+/**
+ * Prepares data for the native share sheet: drops forbidden keys and any owner PII
+ * the user did not explicitly opt in to (#1284).
+ */
+export function prepareSharePayload<T>(payload: T, includePii: ReadonlySet<OptInPiiField> = new Set()): T {
+  return redactSharePayload(payload, includePii);
 }
