@@ -467,6 +467,30 @@ export async function register(payload: RegisterRequest): Promise<RegisterRespon
 }
 
 /**
+ * Retrieve
+    }
+  }
+  return token;
+}
+
+/**
+ * Register a new account.
+ */
+export async function register(payload: RegisterRequest): Promise<RegisterResponse> {
+  try {
+    const { data } = await authClient.post<RegisterResponse>(
+      API_ENDPOINTS.AUTH_REGISTER,
+      payload,
+    );
+    return data;
+  } catch (err) {
+    const error = new AuthError('Registration failed', 'REGISTRATION_FAILED');
+    logError(error, { service: 'authService', action: 'register' });
+    throw error;
+  }
+}
+
+/**
  * Retrieve the currently stored session, if any.
  */
 export async function getStoredSession(): Promise<StoredSession | null> {
