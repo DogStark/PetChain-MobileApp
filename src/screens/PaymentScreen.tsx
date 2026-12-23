@@ -16,6 +16,10 @@ import type { Subscription, SubscriptionPlan, SubscriptionPlanDetails } from '..
 import paymentService from '../services/paymentService';
 import { getPublicKeyFromStoredSecret, getStoredSecret } from '../services/stellarAccountService';
 import stellarPathPaymentService, {
+  assertQuoteMatchesBinding,
+  bindReviewedQuote,
+  computeMinDestinationAmount,
+  DEFAULT_SLIPPAGE_BPS,
   type PathPaymentAuditEntry,
   type PathPaymentQuote,
   type PreparedPayment,
@@ -48,6 +52,13 @@ function buildReviewAccessibilityLabel(simulation: TransactionSimulation): strin
   return `You are signing: ${parts.join(', ')}.`;
 }
 
+function parseSlippageTolerance(value: string): number | null {
+  if (!/^\d{1,3}(?:\.\d{1,2})?$/.test(value)) return null;
+  const percentage = Number(value);
+  if (percentage > 100) return null;
+  return Math.round(percentage * 100);
+}
+
 const PaymentScreen: React.FC = () => {
   const [plans, setPlans] = useState<SubscriptionPlanDetails[]>([]);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
@@ -57,6 +68,7 @@ const PaymentScreen: React.FC = () => {
   const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlan | null>(null);
   const [sourceAssetCode, setSourceAssetCode] = useState('XLM');
   const [sourceAssetIssuer, setSourceAssetIssuer] = useState('');
+  const [slippageTolerance, setSlippageTolerance] = useState(String(DEFAULT_SLIPPAGE_BPS / 100));
   const [stellarPublicKey, setStellarPublicKey] = useState<string | null>(null);
   const [preparedPayment, setPreparedPayment] = useState<PreparedPayment | null>(null);
   const [quote, setQuote] = useState<PathPaymentQuote | null>(null);
@@ -146,6 +158,18 @@ const PaymentScreen: React.FC = () => {
   }, [freshness, simulation, discrepancies]);
 
   const confirmDisabled = submitting || !signDecision.allowed;
+  const slippageBps = parseSlippageTolerance(slippageTolerance);
+  let worstCaseDestinationAmount: string | null = null;
+  if (quote && slippageBps !== null) {
+    try {
+      worstCaseDestinationAmount = computeMinDestinationAmount(
+        quote.destinationAmount,
+        slippageBps,
+      );
+    } catch {
+      worstCaseDestinationAmount = null;
+    }
+  }
 
   const currentPrice = useCallback((plan: SubscriptionPlanDetails) => {
     return plan.id === 'premium_annual' ? plan.priceAnnual : plan.priceMonthly;
@@ -202,7 +226,7 @@ const PaymentScreen: React.FC = () => {
   };
 
   const handleConfirmPayment = async () => {
-    if (!preparedPayment || !quote) return;
+    if (!preparedPayment || !quote || selectedPlan === null) return;
 
     // Issue #946: refuse a second entry synchronously. `submitting` state alone
     // leaves a window in which a rapid second tap is still accepted.
@@ -220,18 +244,58 @@ const PaymentScreen: React.FC = () => {
       return;
     }
 
+    const toleranceBps = parseSlippageTolerance(slippageTolerance);
+    if (toleranceBps === null) {
+      Alert.alert(
+        'Invalid slippage tolerance',
+        'Enter a value from 0% to 100%, with up to 2 decimals.',
+      );
+      return;
+    }
+
     submitLock.current = true;
     setSubmitting(true);
     try {
+      const sourceAccount = stellarPublicKey ?? (await getPublicKeyFromStoredSecret());
+      if (!sourceAccount) throw new Error('No Stellar signing account is available.');
+
+      const freshPreparedPayment = await stellarPathPaymentService.preparePathPayment({
+        plan: selectedPlan,
+        sourceAsset: quote.sourceAsset,
+        sourceAccountPublicKey: sourceAccount,
+      });
+      const binding = bindReviewedQuote(quote, toleranceBps);
+      assertQuoteMatchesBinding(binding, freshPreparedPayment.quote);
+
+      const freshSimulation = simulateTransactionXdr(
+        freshPreparedPayment.transactionXdr,
+        networkProfile.networkPassphrase,
+      );
+      const freshDiscrepancies = compareQuoteToSimulation(
+        freshPreparedPayment.quote,
+        freshSimulation,
+        networkProfile.network,
+      );
+      const freshDecision = canSignQuote(
+        evaluateQuoteFreshness(freshPreparedPayment.quote, Date.now()),
+        freshDiscrepancies,
+      );
+      if (!freshDecision.allowed) {
+        throw new Error(freshDecision.reason ?? 'The refreshed transaction is not safe to sign.');
+      }
+
       const secret = await getStoredSecret();
       const signedTransactionXdr = await stellarPathPaymentService.signTransactionXdr(
-        preparedPayment.transactionXdr,
+        freshPreparedPayment.transactionXdr,
         secret,
       );
 
       const result = await stellarPathPaymentService.submitPathPayment({
-        paymentId: preparedPayment.payment.id,
+        paymentId: freshPreparedPayment.payment.id,
         signedTransactionXdr,
+        reviewedQuote: quote,
+        freshQuote: freshPreparedPayment.quote,
+        slippageBps: toleranceBps,
       });
 
       setSubscription(result.subscription);
@@ -380,7 +444,29 @@ const PaymentScreen: React.FC = () => {
           <Text style={styles.quoteLine}>
             Mode: {quote.mode === 'path' ? 'Path payment' : 'Direct XLM fallback'}
           </Text>
-          <Text style={styles.quoteLine}>Destination: {quote.destinationAmount} XLM</Text>
+          <Text style={styles.quoteLine}>Estimated received: {quote.destinationAmount} XLM</Text>
+          <Text style={styles.quoteLine}>
+            Worst-case received:{' '}
+            {worstCaseDestinationAmount === null
+              ? 'Unavailable'
+              : `${worstCaseDestinationAmount} XLM`}
+          </Text>
+          <View style={styles.slippageRow}>
+            <Text style={styles.quoteLine}>Max slippage (%)</Text>
+            <TextInput
+              style={styles.slippageInput}
+              value={slippageTolerance}
+              onChangeText={setSlippageTolerance}
+              keyboardType="decimal-pad"
+              maxLength={6}
+              accessibilityLabel="Maximum slippage tolerance percentage"
+            />
+          </View>
+          {(slippageBps === null || worstCaseDestinationAmount === null) && (
+            <Text style={styles.fallbackText} accessibilityRole="alert">
+              Enter a valid slippage tolerance and quote amount before confirming.
+            </Text>
+          )}
           <Text style={styles.quoteLine}>
             Source: {quote.sourceAmount} {quote.sourceAsset.code}
           </Text>
@@ -465,11 +551,21 @@ const PaymentScreen: React.FC = () => {
           ) : null}
 
           <TouchableOpacity
-            style={[styles.confirmButton, confirmDisabled && styles.confirmButtonDisabled]}
+            style={[
+              styles.confirmButton,
+              (confirmDisabled || slippageBps === null || worstCaseDestinationAmount === null) &&
+                styles.confirmButtonDisabled,
+            ]}
             onPress={() => void handleConfirmPayment()}
-            disabled={confirmDisabled}
+            disabled={
+              confirmDisabled || slippageBps === null || worstCaseDestinationAmount === null
+            }
             accessibilityRole="button"
-            accessibilityState={{ disabled: confirmDisabled, busy: submitting }}
+            accessibilityState={{
+              disabled:
+                confirmDisabled || slippageBps === null || worstCaseDestinationAmount === null,
+              busy: submitting,
+            }}
             accessibilityLabel={
               simulation
                 ? `Sign and confirm payment of ${quote.sourceAmount} ${quote.sourceAsset.code}`
@@ -639,6 +735,17 @@ const styles = StyleSheet.create({
   subscribeButtonDisabled: { opacity: 0.7 },
   subscribeButtonText: { color: '#fff', fontWeight: '800', fontSize: 15 },
   quoteLine: { color: '#314941', marginBottom: 6, fontWeight: '600' },
+  slippageRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 6 },
+  slippageInput: {
+    minWidth: 76,
+    borderWidth: 1,
+    borderColor: '#cbd5cf',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    color: '#173428',
+    textAlign: 'right',
+  },
   fallbackText: {
     color: '#8a6400',
     backgroundColor: '#fff4d6',
