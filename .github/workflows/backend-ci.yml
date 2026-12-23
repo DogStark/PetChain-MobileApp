@@ -80,6 +80,13 @@ jobs:
             2>&1 | tee test-output.txt
           echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
 
+      - name: Run GDPR deletion cascade verification tests
+        run: |
+          npm run test:ci -- \
+            --testPathPattern="backend/__tests__/.*gdpr.*deletion.*cascade" \
+            --runInBand \
+            2>&1 | tee gdpr-cascade-test-output.txt
+
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@v4

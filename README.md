@@ -278,15 +278,7 @@ afterAll(() => server.close());
 import { server } from '../../__mocks__/server';
 import { http, HttpResponse } from 'msw';
 
-it('handles 401', async () => {
-  server.use(
-    http.post('http://localhost:3000/api/auth/login', () =>
-      HttpResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 }),
-    ),
-  );
-  // ... rest of test
-});
-```
+it('handles 401', async (
 
 ---
 
@@ -377,3 +369,6 @@ This project is licensed under the MIT License — see the [LICENSE](LICENSE) fi
 
 <!-- handsoff-issue-1155 -->
 - #1155: [Mobile] Add geofence notification preferences per pet
+
+<!-- handsoff-issue-1475 -->
+- #1475: Implement medication drug interaction checker before saving new prescriptions

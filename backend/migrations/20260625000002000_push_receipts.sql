@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS push_notification_receipts (
 CREATE INDEX IF NOT EXISTS idx_push_receipts_status ON push_notification_receipts(status);
 CREATE INDEX IF NOT EXISTS idx_push_receipts_user_id ON push_notification_receipts(user_id);
 CREATE INDEX IF NOT EXISTS idx_push_receipts_created_at ON push_notification_receipts(created_at);
+CREATE INDEX IF NOT EXISTS idx_push_receipts_token ON push_notification_receipts(token);
 
 -- down migration
 DROP TABLE IF EXISTS push_notification_receipts;

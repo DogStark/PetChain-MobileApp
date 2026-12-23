@@ -143,3 +143,20 @@ jobs:
           # for missing or extra critical keys. Output names the file and key
           # path for every violation.
           node scripts/check-translations.js
+
+  openapi-spec-validation:
+    name: OpenAPI spec validation (endpoint drift)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Validate OpenAPI spec against API_ENDPOINTS
+        run: |
+          # Fails if any API_ENDPOINTS route is missing from the OpenAPI spec,
+          # or if any operationId is undefined or duplicated.
+          npm run docs:validate

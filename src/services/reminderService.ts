@@ -107,6 +107,9 @@ export interface CreateReminderInput {
   /** When the reminder should fire (Unix ms). */
   scheduledAt: number;
   metadata?: Record<string, unknown>;
+  /** Assigned caregiver for recurring task delegation. */
+  assigneeId?: string;
+  assigneeName?: string;
 }
 
 export interface CreatedReminder {
@@ -123,13 +126,19 @@ export const reminderService = {
     if (!input.id.trim()) throw new Error('A reminder id is required');
     if (!Number.isFinite(input.scheduledAt)) throw new Error('A valid reminder date is required');
 
+    const metadata = {
+      ...(input.metadata ?? {}),
+      ...(input.assigneeId ? { assigneeId: input.assigneeId } : {}),
+      ...(input.assigneeName ? { assigneeName: input.assigneeName } : {}),
+    };
+
     await addNotification({
       id: input.id,
       category: 'milestone',
       title: input.title,
       body: input.body,
       createdAt: Date.now(),
-      metadata: input.metadata,
+      metadata,
       navPayload: { screen: 'NotificationCenter' },
     });
 
@@ -139,7 +148,7 @@ export const reminderService = {
           content: {
             title: input.title,
             body: input.body,
-            data: { reminderId: input.id, ...(input.metadata ?? {}) },
+            data: { reminderId: input.id, ...metadata },
           },
           trigger: {
             type: Notifications.SchedulableTriggerInputTypes.DATE,
@@ -148,6 +157,22 @@ export const reminderService = {
         });
       } catch {
         // The in-app notification is still available if scheduling fails.
+      }
+    }
+
+    if (input.assigneeId) {
+      try {
+        await apiClient.post('/api/notifications/caregiver-task-assignment', {
+          reminderId: input.id,
+          assigneeId: input.assigneeId,
+          assigneeName: input.assigneeName,
+          title: input.title,
+          body: input.body,
+          scheduledAt: new Date(input.scheduledAt).toISOString(),
+          metadata,
+        });
+      } catch {
+        // Local scheduling remains the source of truth on-device.
       }
     }
 

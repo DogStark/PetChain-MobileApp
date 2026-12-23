@@ -54,6 +54,13 @@ export const buildPetDeepLink = (petId: string): string =>
   `petchain://pet/${encodeURIComponent(petId)}`;
 
 /**
+ * Builds the emergency-profile URL encoded in a pet's emergency care card QR.
+ * Carries only the pet id, never owner or payment data.
+ */
+export const buildPetEmergencyUrl = (petId: string): string =>
+  `${buildPetDeepLink(petId)}/emergency`;
+
+/**
  * Safely base64-encodes a JSON-serialisable object.
  */
 export const encodePayload = (obj: unknown): string =>

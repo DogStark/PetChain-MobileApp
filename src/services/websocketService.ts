@@ -1,5 +1,7 @@
 import CryptoJS from 'crypto-js';
 
+import { onTokenRotated } from './tokenRefreshScheduler';
+
 type Message = { type: string; data?: any };
 type Listener = (data: any) => void;
 
@@ -30,6 +32,10 @@ export class WebsocketService {
   private sendTimestamps: number[] = [];
   private maxMessagesPerSecond = 5;
   private listeners = new Map<string, Set<Listener>>();
+  private reauthenticating = false;
+  private pendingMessages: Array<{ msg: Message; sensitive: boolean }> = [];
+  private maxPendingMessages = 100;
+  private unsubscribeRotation?: () => void;
 
   constructor(url: string) {
     this.url = url;
@@ -45,7 +51,46 @@ export class WebsocketService {
   connect(token?: string) {
     this.token = token;
     this.shouldReconnect = true;
+    this.unsubscribeRotation?.();
+    this.unsubscribeRotation = onTokenRotated((t) => this.reauthenticate(t));
     this._connect();
+  }
+
+  /**
+   * Re-authenticate after the access token rotated. Messages sent meanwhile are
+   * buffered and flushed once the connection re-opens with the new token.
+   * Failures are surfaced through the 'authError' event.
+   */
+  reauthenticate(newToken: string) {
+    if (!this.shouldReconnect) return;
+    this.token = newToken;
+    this.reauthenticating = true;
+    this._emit('reauthenticating', null);
+    const old = this.ws;
+    if (old) {
+      old.onclose = null;
+      old.onmessage = null;
+      try {
+        old.close();
+      } catch (err) {
+        console.warn('WS close error during re-auth', err);
+      }
+    }
+    this.stopHeartbeat();
+    this._connect();
+  }
+
+  private flushPending() {
+    const queued = this.pendingMessages;
+    this.pendingMessages = [];
+    queued.forEach(({ msg, sensitive }) => {
+      try {
+        this.send(msg, sensitive);
+      } catch (err) {
+        this.pendingMessages.push({ msg, sensitive });
+        console.warn('WS flush error', err);
+      }
+    });
   }
 
   private _connect() {
@@ -59,6 +104,11 @@ export class WebsocketService {
       this.backoffMs = 500;
       this.startHeartbeat();
       this._emit('connected', null);
+      if (this.reauthenticating) {
+        this.reauthenticating = false;
+        this._emit('reauthenticated', null);
+      }
+      this.flushPending();
     };
 
     this.ws.onmessage = (ev) => {
@@ -83,6 +133,7 @@ export class WebsocketService {
 
     this.ws.onerror = (err) => {
       console.warn('WS error', err);
+      if (this.reauthenticating) this._emit('authError', err);
       // close will trigger reconnect
     };
   }
@@ -100,6 +151,8 @@ export class WebsocketService {
 
   disconnect() {
     this.shouldReconnect = false;
+    this.unsubscribeRotation?.();
+    this.unsubscribeRotation = undefined;
     this.stopHeartbeat();
     this.ws?.close();
   }
@@ -129,6 +182,13 @@ export class WebsocketService {
   }
 
   send(msg: Message, sensitive = false) {
+    if (this.reauthenticating) {
+      if (this.pendingMessages.length >= this.maxPendingMessages) {
+        throw new Error('Re-authentication buffer full');
+      }
+      this.pendingMessages.push({ msg, sensitive });
+      return;
+    }
     // rate limiting
     const now = Date.now();
     while (this.sendTimestamps.length && this.sendTimestamps[0] <= now - 1000)

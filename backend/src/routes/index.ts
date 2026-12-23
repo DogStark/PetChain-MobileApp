@@ -3,7 +3,7 @@ import express from 'express';
 import importRouter from './import';
 import lostFoundRouter from './lostFound';
 import petsRouterV2 from './v2/pets';
-import { deprecationHeaders, markDeprecated } from '../../middleware/deprecation';
+import { markDeprecated } from '../../middleware/deprecation';
 import analyticsRouter from '../../server/routes/analytics';
 import appointmentsRouter from '../../server/routes/appointments';
 import medicalRecordsRouter from '../../server/routes/medicalRecords';
@@ -16,8 +16,10 @@ import usersRouter from '../../server/routes/users';
  */
 export function createV1Router() {
   const v1 = express.Router();
+  // Deprecation headers + telemetry only. The version gate (deprecationHeaders)
+  // is not mounted here: it overwrote Deprecation with "false" and returned 410
+  // to v1 clients that do not send X-API-Version, contradicting the migration guide.
   v1.use(markDeprecated());
-  v1.use(deprecationHeaders);
 
   v1.get('/health', (_req, res) => {
     res.json({ ok: true, version: 'v1', timestamp: new Date().toISOString() });

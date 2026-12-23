@@ -257,40 +257,29 @@ const PrivacyDashboardScreen: React.FC<Props> = ({ onDeleteAccount, onManageSess
   const handleExport = useCallback(async () => {
     setExporting(true);
     try {
-      const res = await resilientRequest<object>({ method: 'GET', url: '/privacy/export' });
+      // GDPR Article 20: trigger an async backend export job.
+      const res = await resilientRequest<{
+        data?: { requestId?: string; status?: string; message?: string };
+        requestId?: string;
+        status?: string;
+        message?: string;
+      }>({ method: 'POST', url: '/privacy/export' });
 
-      const json = JSON.stringify(res.data, null, 2);
-      const fileUri = `${FileSystem.cacheDirectory}petchain-data-export.json`;
-      await FileSystem.writeAsStringAsync(fileUri, json, {
-        encoding: FileSystem.EncodingType.UTF8,
-      });
-
-      const canShare = await Sharing.isAvailableAsync();
-      if (canShare) {
-        await Sharing.shareAsync(fileUri, {
-          mimeType: 'application/json',
-          dialogTitle: 'Save your PetChain data export',
-        });
-        const now = new Date().toISOString();
-        setLastExportDate(now);
-      } else {
-        Alert.alert(
-          'Export Ready',
-          'Your data has been prepared but sharing is not available on this device.',
-        );
-      }
+      const payload = (res.data as any)?.data ?? res.data ?? {};
+      const message =
+        payload.message ??
+        'Your export request was queued. You will get a notification when it is ready.';
+      Alert.alert('Export requested', message);
       await recordLocalAuditEvent({
-        action: 'EXPORT',
-        recordReference: 'account-data-export',
-        result: 'success',
+        category: 'privacy',
+        action: 'export_requested',
+        actorId: 'current-user',
+        targetId: 'self',
+        metadata: { requestId: payload.requestId ?? null, status: payload.status ?? 'pending' },
       });
+      setLastExportDate(new Date().toISOString());
     } catch {
-      await recordLocalAuditEvent({
-        action: 'EXPORT',
-        recordReference: 'account-data-export',
-        result: 'failure',
-      }).catch(() => {});
-      Alert.alert('Error', 'Failed to export data.');
+      Alert.alert('Error', 'Failed to request your data export.');
     } finally {
       setExporting(false);
     }

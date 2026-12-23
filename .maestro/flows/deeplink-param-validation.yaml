@@ -1,0 +1,16 @@
+appId: app.petchain.mobile.staging
+---
+# Valid deep link routes to the expected gated destination (auth) when signed out.
+- stopApp
+- openLink: petchain://pets/pet-123
+- assertVisible: "Welcome Back"
+
+# Malformed deep-link params are rejected and fall back to the safe screen.
+- stopApp
+- openLink: petchain://pets/invalid%20id
+- assertVisible: "This link cannot be opened."
+
+# Malformed dose params (missing/invalid ids) fall back safely.
+- stopApp
+- openLink: petchain://doses/pet-123/bad%20id
+- assertVisible: "This link cannot be opened."

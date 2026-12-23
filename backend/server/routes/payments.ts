@@ -10,6 +10,11 @@ import { authenticateJWT, type AuthenticatedRequest } from '../../middleware/aut
 import type { PaymentProvider, SubscriptionPlan } from '../../models/Payment';
 import paymentService from '../../services/paymentService';
 import stellarPathPaymentService from '../../services/stellarPathPaymentService';
+import {
+  recordStoreReceipt,
+  reconcileOnLogin,
+  type StorePlatform,
+} from '../../services/subscriptionReconciliationService';
 import { ok, sendError } from '../response';
 
 const router = express.Router();
@@ -102,6 +107,34 @@ router.delete('/subscription', (req: AuthenticatedRequest, res) => {
       'NOT_FOUND',
       err instanceof Error ? err.message : 'Subscription not found',
     );
+  }
+});
+
+// POST /api/payments/receipts — store an App Store / Google Play receipt token and reconcile (#1437)
+router.post('/receipts', async (req: AuthenticatedRequest, res) => {
+  const { platform, receiptToken, productId } = req.body as {
+    platform?: StorePlatform;
+    receiptToken?: string;
+    productId?: string;
+  };
+
+  if (platform !== 'apple_iap' && platform !== 'google_play') {
+    return sendError(res, 400, 'VALIDATION_ERROR', 'platform must be one of: apple_iap, google_play');
+  }
+  if (!receiptToken?.trim() || !productId?.trim()) {
+    return sendError(res, 400, 'VALIDATION_ERROR', 'receiptToken and productId are required');
+  }
+
+  try {
+    const userId = req.user!.id;
+    const outcome = await recordStoreReceipt(userId, platform, receiptToken.trim(), productId.trim());
+    if (outcome === 'owned_by_other') {
+      return sendError(res, 409, 'CONFLICT', 'Receipt is already linked to another account');
+    }
+    const reconciliation = await reconcileOnLogin(userId);
+    return res.status(outcome === 'created' ? 201 : 200).json(ok({ reconciliation }));
+  } catch {
+    return sendError(res, 500, 'INTERNAL_ERROR', 'Failed to store receipt');
   }
 });
 

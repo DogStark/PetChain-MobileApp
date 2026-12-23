@@ -18,6 +18,21 @@ import {
 import { logAuditTrail } from '../../middleware/auditLogger';
 import shelterIntegrationService from '../../services/shelterIntegrationService';
 
+import { getPoolStats } from '../../config/database';
+
+function requireAdminApiKey(req: { headers: Record<string, unknown> }, res: Response, next: () => void): void {
+  const configured = process.env.ADMIN_API_KEY;
+  const provided = req.headers['x-admin-api-key'];
+
+  if (!configured || typeof provided !== 'string' || provided !== configured) {
+    res.status(401).json({ error: 'Invalid admin API key' });
+    return;
+  }
+
+  next();
+}
+
+
 const router = Router();
 
 type DbClient = {
@@ -365,6 +380,23 @@ function buildDashboardCsv(analytics: DashboardAnalytics, users: AdminUserView[]
 
   return `${toCsv(rows)}\n${toCsv(userRows)}`.trim();
 }
+
+router.get('/health/db-pool', requireAdminApiKey as any, (_req, res) => {
+  const stats = getPoolStats();
+  res.json({
+    ok: true,
+    timestamp: new Date().toISOString(),
+    pool: {
+      total: stats.total,
+      idle: stats.idle,
+      waiting: stats.waiting,
+      active: Math.max(0, stats.total - stats.idle),
+      max: Number(process.env.DB_POOL_MAX) || 20,
+    },
+    primaryHealthy: stats.primaryHealthy,
+    replica: stats.replica,
+  });
+});
 
 router.use(authenticate, requireAdmin, requireAdminMfa);
 

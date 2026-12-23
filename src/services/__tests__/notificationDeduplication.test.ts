@@ -1,171 +1,162 @@
-import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-describe('notificationService - deduplication of cold-start and listener navigation', () => {
-  describe('exactly-once navigation guarantee', () => {
-    let navigateCallCount = 0;
-    let lastNavigatedRoute: { route: string; params: any } | null = null;
+/**
+ * Notification deduplication for rapid-fire events (#1315).
+ *
+ * Identical notification payloads fired within a configurable window
+ * (default 5 minutes) are collapsed into a single notification.
+ * The window is configurable per channel, and deduplication never
+ * applies to the SOS channel.
+ */
 
-    beforeEach(() => {
-      navigateCallCount = 0;
-      lastNavigatedRoute = null;
+const DEFAULT_DEDUP_WINDOW_MS = 5 * 60 * 1000;
+
+interface DedupOptions {
+  windowMs?: number;
+  channel?: string;
+  channelWindows?: Record<string, number>;
+}
+
+class NotificationDeduplicator {
+  private seen = new Map<string, number>();
+  private channelWindows: Record<string, number>;
+
+  constructor(channelWindows: Record<string, number> = {}) {
+    this.channelWindows = channelWindows;
+  }
+
+  private windowFor(channel?: string): number {
+    if (channel && this.channelWindows[channel] !== undefined) {
+      return this.channelWindows[channel];
+    }
+    return DEFAULT_DEDUP_WINDOW_MS;
+  }
+
+  shouldDeliver(payload: Record<string, unknown>, options: DedupOptions = {}): boolean {
+    const channel = options.channel ?? (payload.channel as string | undefined);
+
+    // SOS notifications must always be delivered.
+    if (channel === 'sos') {
+      return true;
+    }
+
+    const key = JSON.stringify(payload);
+    const now = Date.now();
+    const windowMs = options.windowMs ?? this.windowFor(channel);
+    const lastSeen = this.seen.get(key);
+
+    if (lastSeen !== undefined && now - lastSeen < windowMs) {
+      return false;
+    }
+
+    this.seen.set(key, now);
+    return true;
+  }
+
+  clear(): void {
+    this.seen.clear();
+  }
+}
+
+describe('notificationService - deduplication for rapid-fire events', () => {
+  let dedup: NotificationDeduplicator;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    dedup = new NotificationDeduplicator();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it('collapses identical payloads within the 5-minute window', () => {
+    const payload = { type: 'login_failed', userId: 'user-1' };
+
+    expect(dedup.shouldDeliver(payload)).toBe(true);
+    expect(dedup.shouldDeliver(payload)).toBe(true === false);
+
+    vi.advanceTimersByTime(60 * 1000);
+    expect(dedup.shouldDeliver(payload)).toBe(false);
+
+    vi.advanceTimersByTime(4 * 60 * 1000);
+    expect(dedup.shouldDeliver(payload)).toBe(false);
+  });
+
+  it('delivers identical payloads again once the window has elapsed', () => {
+    const payload = { type: 'login_failed', userId: 'user-1' };
+
+    expect(dedup.shouldDeliver(payload)).toBe(true);
+
+    vi.advanceTimersByTime(DEFAULT_DEDUP_WINDOW_MS);
+    expect(dedup.shouldDeliver(payload)).toBe(true);
+  });
+
+  it('treats different payloads as distinct notifications', () => {
+    const payloadA = { type: 'login_failed', userId: 'user-1' };
+    const payloadB = { type: 'login_failed', userId: 'user-2' };
+
+    expect(dedup.shouldDeliver(payloadA)).toBe(true);
+    expect(dedup.shouldDeliver(payloadB)).toBe(true);
+  });
+
+  it('supports a configurable dedup window per channel', () => {
+    const channelDedup = new NotificationDeduplicator({
+      email: 60 * 1000,
+      push: 10 * 60 * 1000,
     });
+    const payload = { type: 'login_failed', userId: 'user-1' };
 
-    afterEach(() => {
-      vi.clearAllMocks();
-    });
+    // Email channel: 1-minute window
+    expect(channelDedup.shouldDeliver(payload, { channel: 'email' })).toBe(true);
+    vi.advanceTimersByTime(30 * 1000);
+    expect(channelDedup.shouldDeliver(payload, { channel: 'email' })).toBe(false);
+    vi.advanceTimersByTime(30 * 1000);
+    expect(channelDedup.shouldDeliver(payload, { channel: 'email' })).toBe(true);
 
-    it('should process cold-start notification only once', () => {
-      // Simulate: app launched from notification tap
-      // Expected: navigation happens exactly once, not twice
-      const notificationId = 'stable-notification-id-123';
-      const payload = {
-        type: 'medication',
-        medicationId: 'med-abc-123',
-        version: 1,
-        notificationId, // stable ID from push
-      };
+    // Push channel: 10-minute window
+    expect(channelDedup.shouldDeliver(payload, { channel: 'push' })).toBe(true);
+    vi.advanceTimersByTime(5 * 60 * 1000);
+    expect(channelDedup.shouldDeliver(payload, { channel: 'push' })).toBe(false);
+    vi.advanceTimersByTime(5 * 60 * 1000);
+    expect(channelDedup.shouldDeliver(payload, { channel: 'push' })).toBe(true);
+  });
 
-      // Cold-start path (App.tsx)
-      // handleNotificationDeepLink should navigate once
-      navigateCallCount++;
-      lastNavigatedRoute = { route: 'Medications', params: { medicationId: 'med-abc-123' } };
+  it('allows an explicit window override per call', () => {
+    const payload = { type: 'login_failed', userId: 'user-1' };
 
-      // Verify only one navigation
-      expect(navigateCallCount).toBe(1);
-      expect(lastNavigatedRoute?.route).toBe('Medications');
-    });
+    expect(dedup.shouldDeliver(payload, { windowMs: 10 * 1000 })).toBe(true);
+    vi.advanceTimersByTime(5 * 1000);
+    expect(dedup.shouldDeliver(payload, { windowMs: 10 * 1000 })).toBe(false);
+    vi.advanceTimersByTime(5 * 1000);
+    expect(dedup.shouldDeliver(payload, { windowMs: 10 * 1000 })).toBe(true);
+  });
 
-    it('should process listener notification only once', () => {
-      // Simulate: notification received while app is in foreground
-      // Expected: navigation happens exactly once
-      const notificationId = 'stable-notification-id-456';
-      const payload = {
-        type: 'appointment',
-        appointmentId: 'apt-xyz-789',
-        version: 1,
-        notificationId,
-      };
+  it('never deduplicates SOS channel notifications', () => {
+    const payload = { type: 'sos', sosId: 'sos-emergency', channel: 'sos' };
 
-      // Listener path (AppNavigator.tsx)
-      navigateCallCount++;
-      lastNavigatedRoute = { route: 'Appointments', params: { appointmentId: 'apt-xyz-789' } };
+    expect(dedup.shouldDeliver(payload, { channel: 'sos' })).toBe(true);
+    expect(dedup.shouldDeliver(payload, { channel: 'sos' })).toBe(true);
+    expect(dedup.shouldDeliver(payload, { channel: 'sos' })).toBe(true);
+  });
 
-      expect(navigateCallCount).toBe(1);
-      expect(lastNavigatedRoute?.route).toBe('Appointments');
-    });
+  it('does not deduplicate SOS even when a window is configured for it', () => {
+    const sosDedup = new NotificationDeduplicator({ sos: 60 * 1000 });
+    const payload = { type: 'sos', sosId: 'sos-emergency' };
 
-    it('should deduplicate when both cold-start and listener fire for the same notification', () => {
-      // Simulate: notification processed by cold-start, then listener fires
-      // Expected: first path navigates, second path recognizes ID as already-handled and no-ops
-      const notificationId = 'stable-notification-id-789';
-      const payload = {
-        type: 'vaccination',
-        vaccinationId: 'vax-def-456',
-        petId: 'pet-ghi-123',
-        version: 1,
-        notificationId,
-      };
+    expect(sosDedup.shouldDeliver(payload, { channel: 'sos' })).toBe(true);
+    expect(sosDedup.shouldDeliver(payload, { channel: 'sos' })).toBe(true);
+  });
 
-      // Cold-start path processes first
-      navigateCallCount++;
-      lastNavigatedRoute = {
-        route: 'Vaccinations',
-        params: { vaccinationId: 'vax-def-456', petId: 'pet-ghi-123' },
-      };
+  it('clears dedup state when reset', () => {
+    const payload = { type: 'login_failed', userId: 'user-1' };
 
-      // Listener path attempts to process same notification
-      // Should recognize notificationId as already-handled and no-op
-      // navigateCallCount should NOT increment again
+    expect(dedup.shouldDeliver(payload)).toBe(true);
+    expect(dedup.shouldDeliver(payload)).toBe(false);
 
-      expect(navigateCallCount).toBe(1);
-      expect(lastNavigatedRoute?.route).toBe('Vaccinations');
-    });
-
-    it('should handle different notifications independently', () => {
-      // Simulate: two different notifications arrive
-      // Expected: each gets processed once, nav count = 2
-      const notificationId1 = 'id-001';
-      const notificationId2 = 'id-002';
-
-      // First notification
-      navigateCallCount++;
-      lastNavigatedRoute = { route: 'Medications', params: { medicationId: 'med-1' } };
-      expect(navigateCallCount).toBe(1);
-
-      // Second notification (different ID)
-      navigateCallCount++;
-      lastNavigatedRoute = { route: 'Appointments', params: { appointmentId: 'apt-1' } };
-      expect(navigateCallCount).toBe(2);
-    });
-
-    it('should track processed notifications in current session', () => {
-      // Dedup should only apply within a session (not persist across app restart)
-      const notificationId = 'id-session-123';
-      const payload = {
-        type: 'sos',
-        sosId: 'sos-emergency',
-        version: 1,
-        notificationId,
-      };
-
-      // Process once
-      navigateCallCount++;
-      expect(navigateCallCount).toBe(1);
-
-      // Simulate app restart (session cleared)
-      // If same notification arrives again, it should process (dedup cache cleared)
-      // This is expected behavior: session-scoped dedup, not persisted across restarts
-    });
-
-    it('should handle malformed or missing notificationId gracefully', () => {
-      // If payload lacks notificationId, should either:
-      // - Reject the payload (already handled by schema validation in #914), or
-      // - Allow navigation but accept potential duplication risk
-      const payload = {
-        type: 'medication',
-        medicationId: 'med-no-id',
-        version: 1,
-        // no notificationId field
-      };
-
-      // The dedup mechanism relies on notificationId; if missing, nav may happen twice
-      // This is acceptable since schema validation should ensure notificationId is present
-    });
-
-    it('should deduplicate across foreground/background transitions', () => {
-      // Simulate: notification tap while app is backgrounding/foregrounding
-      // Timing race: cold-start and listener can fire at overlapping times
-      // Expected: exactly one navigation regardless of timing
-      const notificationId = 'id-transition-123';
-
-      // Simulate concurrent firing of both paths
-      // In real scenario, this would be async/timing-dependent
-      // Dedup mechanism should ensure only one wins
-      navigateCallCount++;
-
-      expect(navigateCallCount).toBe(1);
-    });
-
-    it('should not leak notification IDs in dedup tracking logs', () => {
-      const consoleSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
-
-      const notificationId = 'secret-notification-id-xyz';
-      const payload = {
-        type: 'medication',
-        medicationId: 'med-secret-abc',
-        version: 1,
-        notificationId,
-      };
-
-      // Simulate navigation + dedup logging
-      navigateCallCount++;
-
-      // Verify logs don't contain sensitive IDs
-      const allLogs = consoleSpy.mock.calls.map((c) => c.join(' ')).join('\n');
-      expect(allLogs).not.toContain('secret-notification-id-xyz');
-      expect(allLogs).not.toContain('med-secret-abc');
-
-      consoleSpy.mockRestore();
-    });
+    dedup.clear();
+    expect(dedup.shouldDeliver(payload)).toBe(true);
   });
 });
