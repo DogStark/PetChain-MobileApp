@@ -1,18 +1,20 @@
 /**
  * SessionTimeoutModal
  *
- * Displayed 2 minutes before session expiry. Shows a live countdown and offers
- * "Stay logged in" (extends the session) and "Log out now" actions.
+ * Displayed 60 seconds before the inactivity auto-lock fires. Shows a live
+ * countdown and offers "Extend Session" (resets the inactivity timer) and
+ * "Lock now" actions. If the user ignores the modal, the auto-lock proceeds
+ * normally. The warning is skipped on SOS and emergency screens.
  *
- * Wire up by subscribing to sessionMonitoringService.onTimeoutWarning() and
- * sessionMonitoringService.onTimeoutExpired() in your root component or context.
+ * Wire up by subscribing to inactivityTracker.onWarning() and
+ * inactivityTracker.onLock() in your root component or context.
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
-import { logout } from '../services/authService';
-import sessionMonitoringService from '../services/sessionMonitoringService';
+import appLockService from '../services/appLockService';
+import inactivityTracker from '../services/inactivityTracker';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -26,52 +28,53 @@ function formatCountdown(seconds: number): string {
 
 const SessionTimeoutModal: React.FC = () => {
   const [visible, setVisible] = useState(false);
-  const [secondsRemaining, setSecondsRemaining] = useState(120);
+  const [secondsRemaining, setSecondsRemaining] = useState(60);
   const stayButtonRef = useRef<any>(null);
 
   const dismiss = useCallback(() => {
     setVisible(false);
   }, []);
 
-  const handleStayLoggedIn = useCallback(async () => {
+  const handleExtendSession = useCallback(() => {
     dismiss();
-    await sessionMonitoringService.extendSession();
+    inactivityTracker.resetTimer();
   }, [dismiss]);
 
-  const handleLogoutNow = useCallback(async () => {
+  const handleLockNow = useCallback(async () => {
     dismiss();
-    await logout();
+    await appLockService.lock();
   }, [dismiss]);
 
   useEffect(() => {
-    const unsubWarning = sessionMonitoringService.onTimeoutWarning(({ secondsRemaining: secs }) => {
-      setSecondsRemaining(secs);
-      if (!visible) {
-        setVisible(true);
-        // Announce to screen readers
-        AccessibilityInfo.announceForAccessibility(
-          `Your session will expire in ${formatCountdown(secs)}. Tap Stay logged in to continue.`,
-        );
+    const unsubWarning = inactivityTracker.onWarning(({ secondsRemaining: secs }) => {
+      // Skip the warning on SOS and emergency screens.
+      if (inactivityTracker.isSuppressed()) {
+        return;
       }
+      setSecondsRemaining(secs);
+      setVisible(true);
+      // Announce to screen readers
+      AccessibilityInfo.announceForAccessibility(
+        `Your session will lock in ${formatCountdown(secs)}. Tap Extend Session to continue.`,
+      );
     });
 
-    const unsubExpired = sessionMonitoringService.onTimeoutExpired(() => {
+    const unsubLock = inactivityTracker.onLock(() => {
       setVisible(false);
-      logout().catch(() => {});
     });
 
     return () => {
       unsubWarning();
-      unsubExpired();
+      unsubLock();
     };
-  }, [visible]);
+  }, []);
 
   return (
     <Modal
       visible={visible}
       transparent
       animationType="fade"
-      onRequestClose={handleStayLoggedIn}
+      onRequestClose={handleExtendSession}
       accessibilityViewIsModal
     >
       <View style={styles.overlay}>
@@ -80,32 +83,32 @@ const SessionTimeoutModal: React.FC = () => {
             Session expiring soon
           </Text>
           <Text style={styles.message}>
-            Your session will expire in{' '}
+            Your session will lock in{' '}
             <Text style={styles.countdown} accessibilityLabel={formatCountdown(secondsRemaining)}>
               {formatCountdown(secondsRemaining)}
             </Text>{' '}
-            — tap to stay logged in.
+            — tap Extend Session to continue.
           </Text>
 
           <TouchableOpacity
             ref={stayButtonRef}
             style={[styles.button, styles.primaryButton]}
-            onPress={handleStayLoggedIn}
+            onPress={handleExtendSession}
             accessibilityRole="button"
-            accessibilityLabel="Stay logged in"
-            accessibilityHint="Extends your session and dismisses this dialog"
+            accessibilityLabel="Extend Session"
+            accessibilityHint="Resets the inactivity timer and dismisses this dialog"
           >
-            <Text style={styles.primaryButtonText}>Stay logged in</Text>
+            <Text style={styles.primaryButtonText}>Extend Session</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
             style={[styles.button, styles.secondaryButton]}
-            onPress={handleLogoutNow}
+            onPress={handleLockNow}
             accessibilityRole="button"
-            accessibilityLabel="Log out now"
-            accessibilityHint="Immediately logs you out of the app"
+            accessibilityLabel="Lock now"
+            accessibilityHint="Immediately locks the app"
           >
-            <Text style={styles.secondaryButtonText}>Log out now</Text>
+            <Text style={styles.secondaryButtonText}>Lock now</Text>
           </TouchableOpacity>
         </View>
       </View>

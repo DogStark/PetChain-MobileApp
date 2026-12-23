@@ -16,6 +16,10 @@ import type { Subscription, SubscriptionPlan, SubscriptionPlanDetails } from '..
 import paymentService from '../services/paymentService';
 import { getPublicKeyFromStoredSecret, getStoredSecret } from '../services/stellarAccountService';
 import stellarPathPaymentService, {
+  assertQuoteMatchesBinding,
+  bindReviewedQuote,
+  computeMinDestinationAmount,
+  DEFAULT_SLIPPAGE_BPS,
   type PathPaymentAuditEntry,
   type PathPaymentQuote,
   type PreparedPayment,
@@ -60,6 +64,13 @@ interface SavedPaymentMethod {
   isDefault: boolean;
 }
 
+function parseSlippageTolerance(value: string): number | null {
+  if (!/^\d{1,3}(?:\.\d{1,2})?$/.test(value)) return null;
+  const percentage = Number(value);
+  if (percentage > 100) return null;
+  return Math.round(percentage * 100);
+}
+
 const PaymentScreen: React.FC = () => {
   const navigation = useNavigation();
   const [plans, setPlans] = useState<SubscriptionPlanDetails[]>([]);
@@ -70,6 +81,7 @@ const PaymentScreen: React.FC = () => {
   const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlan | null>(null);
   const [sourceAssetCode, setSourceAssetCode] = useState('XLM');
   const [sourceAssetIssuer, setSourceAssetIssuer] = useState('');
+  const [slippageTolerance, setSlippageTolerance] = useState(String(DEFAULT_SLIPPAGE_BPS / 100));
   const [stellarPublicKey, setStellarPublicKey] = useState<string | null>(null);
   const [preparedPayment, setPreparedPayment] = useState<PreparedPayment | null>(null);
   const [quote, setQuote] = useState<PathPaymentQuote | null>(null);
@@ -182,6 +194,18 @@ const PaymentScreen: React.FC = () => {
   }, [freshness, simulation, discrepancies]);
 
   const confirmDisabled = submitting || !signDecision.allowed;
+  const slippageBps = parseSlippageTolerance(slippageTolerance);
+  let worstCaseDestinationAmount: string | null = null;
+  if (quote && slippageBps !== null) {
+    try {
+      worstCaseDestinationAmount = computeMinDestinationAmount(
+        quote.destinationAmount,
+        slippageBps,
+      );
+    } catch {
+      worstCaseDestinationAmount = null;
+    }
+  }
 
   const currentPrice = useCallback((plan: SubscriptionPlanDetails) => {
     return plan.id === 'premium_annual' ? plan.priceAnnual : plan.priceMonthly;
@@ -328,7 +352,7 @@ const PaymentScreen: React.FC = () => {
   };
 
   const handleConfirmPayment = async () => {
-    if (!preparedPayment || !quote) return;
+    if (!preparedPayment || !quote || selectedPlan === null) return;
 
     // Issue #946: refuse a second entry synchronously. `submitting` state alone
     // leaves a window in which a rapid second tap is still accepted.
@@ -346,10 +370,62 @@ const PaymentScreen: React.FC = () => {
       return;
     }
 
+    const toleranceBps = parseSlippageTolerance(slippageTolerance);
+    if (toleranceBps === null) {
+      Alert.alert(
+        'Invalid slippage tolerance',
+        'Enter a value from 0% to 100%, with up to 2 decimals.',
+      );
+      return;
+    }
+
     submitLock.current = true;
     setSubmitting(true);
     try {
-      await stellarPathPaymentService.submitPreparedPayment(preparedPayment);
+      const sourceAccount = stellarPublicKey ?? (await getPublicKeyFromStoredSecret());
+      if (!sourceAccount) throw new Error('No Stellar signing account is available.');
+
+      const freshPreparedPayment = await stellarPathPaymentService.preparePathPayment({
+        plan: selectedPlan,
+        sourceAsset: quote.sourceAsset,
+        sourceAccountPublicKey: sourceAccount,
+      });
+      const binding = bindReviewedQuote(quote, toleranceBps);
+      assertQuoteMatchesBinding(binding, freshPreparedPayment.quote);
+
+      const freshSimulation = simulateTransactionXdr(
+        freshPreparedPayment.transactionXdr,
+        networkProfile.networkPassphrase,
+      );
+      const freshDiscrepancies = compareQuoteToSimulation(
+        freshPreparedPayment.quote,
+        freshSimulation,
+        networkProfile.network,
+      );
+      const freshDecision = canSignQuote(
+        evaluateQuoteFreshness(freshPreparedPayment.quote, Date.now()),
+        freshDiscrepancies,
+      );
+      if (!freshDecision.allowed) {
+        throw new Error(freshDecision.reason ?? 'The refreshed transaction is not safe to sign.');
+      }
+
+      const secret = await getStoredSecret();
+      const signedTransactionXdr = await stellarPathPaymentService.signTransactionXdr(
+        freshPreparedPayment.transactionXdr,
+        secret,
+      );
+
+      const result = await stellarPathPaymentService.submitPathPayment({
+        paymentId: freshPreparedPayment.payment.id,
+        signedTransactionXdr,
+        reviewedQuote: quote,
+        freshQuote: freshPreparedPayment.quote,
+        slippageBps: toleranceBps,
+      });
+
+      setSubscription(result.subscription);
+      setAudits(await stellarPathPaymentService.getPathPaymentAudits(result.payment.id));
       Alert.alert('Payment submitted', 'Your subscription payment was submitted.');
       setPreparedPayment(null);
       setQuote(null);
@@ -471,12 +547,147 @@ const PaymentScreen: React.FC = () => {
                 <Text style={styles.smallButtonText}>Cancel</Text>
               </TouchableOpacity>
             </View>
+          );
+        })}
+
+      {quote && preparedPayment ? (
+        <View style={styles.quoteCard}>
+          <Text style={styles.sectionTitle}>Quote preview</Text>
+          <Text style={styles.quoteLine}>
+            Mode: {quote.mode === 'path' ? 'Path payment' : 'Direct XLM fallback'}
+          </Text>
+          <Text style={styles.quoteLine}>Estimated received: {quote.destinationAmount} XLM</Text>
+          <Text style={styles.quoteLine}>
+            Worst-case received:{' '}
+            {worstCaseDestinationAmount === null
+              ? 'Unavailable'
+              : `${worstCaseDestinationAmount} XLM`}
+          </Text>
+          <View style={styles.slippageRow}>
+            <Text style={styles.quoteLine}>Max slippage (%)</Text>
+            <TextInput
+              style={styles.slippageInput}
+              value={slippageTolerance}
+              onChangeText={setSlippageTolerance}
+              keyboardType="decimal-pad"
+              maxLength={6}
+              accessibilityLabel="Maximum slippage tolerance percentage"
+            />
           </View>
-        ) : (
+          {(slippageBps === null || worstCaseDestinationAmount === null) && (
+            <Text style={styles.fallbackText} accessibilityRole="alert">
+              Enter a valid slippage tolerance and quote amount before confirming.
+            </Text>
+          )}
+          <Text style={styles.quoteLine}>
+            Source: {quote.sourceAmount} {quote.sourceAsset.code}
+          </Text>
+          <Text style={styles.quoteLine}>Exchange rate: {quote.exchangeRate}</Text>
+          <Text style={styles.quoteLine}>Network fee: ~{quote.estimatedNetworkFee} XLM</Text>
+          <Text style={styles.quoteLine}>Path hops: {quote.pathCount}</Text>
+          {quote.fallbackReason ? (
+            <Text style={styles.fallbackText}>{quote.fallbackReason}</Text>
+          ) : null}
+
+          <Text style={styles.auditTitle}>Route</Text>
+          {quote.path.length > 0 ? (
+            quote.path.map((step, index) => (
+              <Text key={`${step.code}-${index}`} style={styles.auditLine}>
+                {index + 1}. {step.code}
+                {step.issuer ? ` (${step.issuer.slice(0, 8)}...)` : ''}
+              </Text>
+            ))
+          ) : (
+            <Text style={styles.auditLine}>Direct payment to the treasury account</Text>
+          )}
+
+          {/* Issue #945: what the envelope actually does, decoded from the XDR
+              about to be signed rather than from the server-supplied quote. */}
+          <Text style={styles.auditTitle}>You are signing</Text>
+          {simulation ? (
+            <View accessible accessibilityLabel={buildReviewAccessibilityLabel(simulation)}>
+              <Text style={styles.quoteLine}>Network: {simulation.network}</Text>
+              <Text style={styles.quoteLine}>Fee: {simulation.feeXlm} XLM</Text>
+              <Text style={styles.quoteLine}>
+                Memo:{' '}
+                {simulation.memo.type === 'none'
+                  ? 'None'
+                  : `${simulation.memo.value ?? ''} (${simulation.memo.type})`}
+              </Text>
+              <Text style={styles.quoteLine}>Operations: {simulation.operationCount}</Text>
+              {simulation.operations.map((op) => (
+                <Text key={op.index} style={styles.auditLine}>
+                  {op.index + 1}. {op.type}
+                  {op.destinationAmount ? ` — ${op.destinationAmount}` : ''}
+                  {op.destinationAsset ? ` ${op.destinationAsset}` : ''}
+                  {op.destination
+                    ? ` to ${op.destination.slice(0, 8)}…${op.destination.slice(-4)}`
+                    : ''}
+                </Text>
+              ))}
+            </View>
+          ) : (
+            <Text style={styles.fallbackText}>
+              This transaction could not be decoded for review. It will not be signed.
+            </Text>
+          )}
+
+          {discrepancies.length > 0 ? (
+            <View
+              style={styles.warnBanner}
+              accessible
+              accessibilityRole="alert"
+              accessibilityLabel={`Warning. ${discrepancies.map((d) => d.message).join(' ')}`}
+            >
+              {discrepancies.map((d) => (
+                <Text key={d.field} style={styles.warnText}>
+                  {d.message}
+                </Text>
+              ))}
+            </View>
+          ) : null}
+
+          {freshness ? (
+            <Text
+              style={
+                freshness.isExpired || freshness.isExpiringSoon
+                  ? styles.fallbackText
+                  : styles.quoteLine
+              }
+              accessibilityLiveRegion={freshness.isExpiringSoon ? 'polite' : 'none'}
+            >
+              {freshness.isExpired
+                ? 'This quote has expired. Refresh it to get a current rate.'
+                : `Quote valid for ${freshness.secondsRemaining}s`}
+            </Text>
+          ) : null}
+
           <TouchableOpacity
-            style={styles.primaryButton}
-            disabled={methodBusy}
-            onPress={() => setAddingCard(true)}
+            style={[
+              styles.confirmButton,
+              (confirmDisabled || slippageBps === null || worstCaseDestinationAmount === null) &&
+                styles.confirmButtonDisabled,
+            ]}
+            onPress={() => void handleConfirmPayment()}
+            disabled={
+              confirmDisabled || slippageBps === null || worstCaseDestinationAmount === null
+            }
+            accessibilityRole="button"
+            accessibilityState={{
+              disabled:
+                confirmDisabled || slippageBps === null || worstCaseDestinationAmount === null,
+              busy: submitting,
+            }}
+            accessibilityLabel={
+              simulation
+                ? `Sign and confirm payment of ${quote.sourceAmount} ${quote.sourceAsset.code}`
+                : 'Sign and confirm payment'
+            }
+            accessibilityHint={
+              signDecision.allowed
+                ? 'Signs the transaction locally and submits it. This cannot be undone.'
+                : signDecision.reason
+            }
           >
             <Text style={styles.primaryButtonText}>Add card</Text>
           </TouchableOpacity>
@@ -600,6 +811,47 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   planName: { fontWeight: '600' },
+  subscribeButtonDisabled: { opacity: 0.7 },
+  subscribeButtonText: { color: '#fff', fontWeight: '800', fontSize: 15 },
+  quoteLine: { color: '#314941', marginBottom: 6, fontWeight: '600' },
+  slippageRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 6 },
+  slippageInput: {
+    minWidth: 76,
+    borderWidth: 1,
+    borderColor: '#cbd5cf',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    color: '#173428',
+    textAlign: 'right',
+  },
+  fallbackText: {
+    color: '#8a6400',
+    backgroundColor: '#fff4d6',
+    borderRadius: 10,
+    padding: 10,
+    marginTop: 8,
+    fontWeight: '600',
+  },
+  auditTitle: { fontSize: 14, fontWeight: '800', color: '#12372a', marginTop: 12, marginBottom: 8 },
+  auditBlock: {
+    backgroundColor: '#f8fbf9',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#e7ece8',
+  },
+  auditLine: { color: '#344b42', marginBottom: 4, fontSize: 12 },
+  confirmButton: {
+    backgroundColor: '#12372a',
+    borderRadius: 14,
+    alignItems: 'center',
+    paddingVertical: 14,
+    marginTop: 14,
+  },
+  confirmButtonDisabled: { opacity: 0.8 },
+  confirmButtonText: { color: '#fff', fontWeight: '800' },
 });
 
 export default PaymentScreen;

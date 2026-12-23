@@ -20,11 +20,13 @@ import {
 
 import { useI18n } from '../i18n';
 import type { RootStackScreenProps } from '../navigation/types';
+import { CoSignReplayDetectedError, hasCoSignReplayBeenDetected } from '../utils/coSignReplayGuard';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface CoSignPayload {
   txId: string;
+  nonce?: string;
   initiator: string;
   network: string;
   sequence: number;
@@ -38,7 +40,9 @@ export type CoSignVerificationError =
   | 'NETWORK_MISMATCH'
   | 'SEQUENCE_INVALID'
   | 'PAYLOAD_ALTERED'
-  | 'MISSING_FIELDS';
+  | 'MISSING_FIELDS'
+  | 'REPLAY_DETECTED'
+  | 'REPLAY_GUARD_UNAVAILABLE';
 
 export interface VerificationResult {
   valid: boolean;
@@ -91,6 +95,7 @@ export function verifyCoSignPayload(
 export function buildCanonicalString(payload: CoSignPayload): string {
   return JSON.stringify({
     txId: payload.txId,
+    nonce: payload.nonce ?? payload.txId,
     initiator: payload.initiator,
     network: payload.network,
     sequence: payload.sequence,
@@ -126,14 +131,30 @@ const PendingCoSignScreen: React.FC<Props> = ({ route, navigation }) => {
   // ── Verify on mount ────────────────────────────────────────────────────────
 
   useEffect(() => {
-    const result = verifyCoSignPayload(payload, expectedSequence);
-    setVerification(result);
-
-    if (!result.valid) {
-      AccessibilityInfo.announceForAccessibility(
-        t('pendingCoSign.verificationFailed', { error: result.error ?? '' }),
-      );
-    }
+    let active = true;
+    const verify = async () => {
+      let result = verifyCoSignPayload(payload, expectedSequence);
+      if (result.valid) {
+        try {
+          if (await hasCoSignReplayBeenDetected(payload.txId, payload.nonce ?? payload.txId)) {
+            result = { valid: false, error: 'REPLAY_DETECTED' };
+          }
+        } catch {
+          result = { valid: false, error: 'REPLAY_GUARD_UNAVAILABLE' };
+        }
+      }
+      if (!active) return;
+      setVerification(result);
+      if (!result.valid) {
+        AccessibilityInfo.announceForAccessibility(
+          t('pendingCoSign.verificationFailed', { error: result.error ?? '' }),
+        );
+      }
+    };
+    void verify();
+    return () => {
+      active = false;
+    };
   }, [payload, expectedSequence, t]);
 
   // ── Handlers ───────────────────────────────────────────────────────────────
@@ -152,11 +173,38 @@ const PendingCoSignScreen: React.FC<Props> = ({ route, navigation }) => {
     }
     setApproving(true);
     try {
+      let replayDetected: boolean;
+      try {
+        replayDetected = await hasCoSignReplayBeenDetected(
+          payload.txId,
+          payload.nonce ?? payload.txId,
+        );
+      } catch {
+        setVerification({ valid: false, error: 'REPLAY_GUARD_UNAVAILABLE' });
+        AccessibilityInfo.announceForAccessibility(
+          t('pendingCoSign.verificationFailed', { error: 'REPLAY_GUARD_UNAVAILABLE' }),
+        );
+        return;
+      }
+      if (replayDetected) {
+        setVerification({ valid: false, error: 'REPLAY_DETECTED' });
+        AccessibilityInfo.announceForAccessibility(
+          t('pendingCoSign.verificationFailed', { error: 'REPLAY_DETECTED' }),
+        );
+        return;
+      }
       // Approval is handled by the caller via navigation param callback
-      route.params.onApprove(payload);
+      await route.params.onApprove(payload);
       navigation.goBack();
-    } catch {
-      Alert.alert(t('common.error'), t('pendingCoSign.approveError'));
+    } catch (error) {
+      if (error instanceof CoSignReplayDetectedError) {
+        setVerification({ valid: false, error: 'REPLAY_DETECTED' });
+        AccessibilityInfo.announceForAccessibility(
+          t('pendingCoSign.verificationFailed', { error: 'REPLAY_DETECTED' }),
+        );
+      } else {
+        Alert.alert(t('common.error'), t('pendingCoSign.approveError'));
+      }
     } finally {
       setApproving(false);
     }
@@ -243,12 +291,8 @@ const PendingCoSignScreen: React.FC<Props> = ({ route, navigation }) => {
       {payload.operations.map((op, i) => (
         <View key={i} style={styles.opCard} accessibilityRole="text">
           <Text style={styles.opType}>{op.type}</Text>
-          {op.destination && (
-            <Text style={styles.opDetail}>→ {op.destination}</Text>
-          )}
-          {op.amount && (
-            <Text style={styles.opDetail}>{op.amount}</Text>
-          )}
+          {op.destination && <Text style={styles.opDetail}>→ {op.destination}</Text>}
+          {op.amount && <Text style={styles.opDetail}>{op.amount}</Text>}
         </View>
       ))}
 
