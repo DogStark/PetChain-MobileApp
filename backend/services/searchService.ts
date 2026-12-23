@@ -154,20 +154,30 @@ async function postgresFallback(
   }
 
   if (requested.has(INDICES.medicalRecords)) {
+    const tsQuery = "plainto_tsquery('english', $1)";
+    const rankExpr = `ts_rank(mr.search_vector, ${tsQuery})`;
     const result = await dbQuery(
-      `SELECT mr.*
+      `SELECT mr.*, ${rankExpr} AS rank
          FROM medical_records mr
-        WHERE to_tsvector('english', coalesce(mr.type, '') || ' ' || coalesce(mr.diagnosis, '') || ' ' || coalesce(mr.treatment, '') || ' ' || coalesce(mr.notes, '')) @@ plainto_tsquery('english', $1)
-        ORDER BY ts_rank(to_tsvector('english', coalesce(mr.type, '') || ' ' || coalesce(mr.diagnosis, '') || ' ' || coalesce(mr.treatment, '') || ' ' || coalesce(mr.notes, '')), plainto_tsquery('english', $1)) DESC
+        WHERE mr.search_vector @@ ${tsQuery}
+        ORDER BY ${rankExpr} DESC, mr.created_at DESC
         OFFSET $2 LIMIT $3`,
       [queryText, from, size],
     );
-    total += result.rowCount ?? result.rows.length;
+
+    const countResult = await dbQuery(
+      `SELECT COUNT(*)::int AS total
+         FROM medical_records mr
+        WHERE mr.search_vector @@ ${tsQuery}`,
+      [queryText],
+    );
+
+    total += Number(countResult.rows[0]?.total ?? result.rowCount ?? result.rows.length);
     for (const row of result.rows) {
       hits.push({
         id: String(row.id),
         index: INDICES.medicalRecords,
-        score: 1,
+        score: Number(row.rank ?? 0),
         source: row,
         highlights: {},
       });

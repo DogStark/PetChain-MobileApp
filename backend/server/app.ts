@@ -46,7 +46,7 @@ import vaccinationsRouter from './routes/vaccinations';
 import vetsRouter from './routes/vets';
 import vitalsRouter from './routes/vitals';
 import webhooksRouter from './routes/webhooks';
-import { getPoolStats } from '../config/database';
+import { getPoolStats, startPoolStatsLogger } from '../config/database';
 import { checkHealth } from './health';
 import { attachAudit } from '../middleware/auditLog';
 import { authRateLimiter, dataRateLimiter, tieredRateLimiter } from '../middleware/rateLimiter';
@@ -227,6 +227,10 @@ export function createApp(): Express {
   getCacheService()
     ?.warmCache()
     .catch((err: any) => console.error('[app] warmCache failed:', err.message));
+
+  if (process.env.NODE_ENV !== 'test') {
+    startPoolStatsLogger(60_000);
+  }
 
   return app;
 }
