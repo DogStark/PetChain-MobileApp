@@ -77,6 +77,12 @@ const ROLE_PERMISSIONS: Record<UserRole, readonly Permission[]> = {
   ],
 } as const;
 
+/**
+ * Permissions matrix derived from ROLE_PERMISSIONS so tests and CI can verify
+ * that every protected endpoint has an explicit role annotation.
+ */
+export const PERMISSIONS_MATRIX: Record<UserRole, readonly Permission[]> = ROLE_PERMISSIONS;
+
 export interface RbacRequest extends AuthenticatedRequest {
   /** Set when request is authenticated via an access-grant token */
   grantContext?: {
@@ -185,12 +191,16 @@ export function requirePermission(permission: Permission) {
         userAgent: ua,
         outcome: 'denied',
       });
-      sendError(
-        res,
-        403,
-        isExpired ? 'TOKEN_EXPIRED' : 'TOKEN_REVOKED',
-        isExpired ? 'Access token has expired.' : 'Access token has been revoked.',
-      );
+      if (isExpired) {
+        sendError(
+          res,
+          410,
+          'TOKEN_EXPIRED',
+          'This shared link has expired. Ask the pet owner for a new link.',
+        );
+        return;
+      }
+      sendError(res, 403, 'TOKEN_REVOKED', 'This shared link has been revoked.');
       return;
     }
 
@@ -260,23 +270,12 @@ export function requirePetOwnership(req: RbacRequest, res: Response, next: NextF
     sendError(res, 401, 'UNAUTHORIZED', 'Authentication required.');
     return;
   }
-  if (req.user.role === UserRole.ADMIN) return next();
-
-  const petId = req.params?.petId;
-  if (!petId) {
-    sendError(res, 400, 'BAD_REQUEST', 'petId is required.');
-    return;
+  if (req.user.role === UserRole.ADMIN) {
+    return next();
   }
-
-  // Ownership is validated in the route handler against the store
-  // This middleware just ensures the user is an OWNER role
   if (req.user.role !== UserRole.OWNER) {
-    sendError(res, 403, 'FORBIDDEN', 'Only pet owners can manage access grants.');
+    sendError(res, 403, 'FORBIDDEN', 'Only the pet owner can perform this action.');
     return;
   }
-
   next();
 }
-
-/** Exported helpers for sharing routes */
-export { hashToken, resolveGrantToken };

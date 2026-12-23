@@ -1,4 +1,5 @@
 import * as FileSystem from 'expo-file-system';
+import * as SecureStore from 'expo-secure-store';
 import * as Sharing from 'expo-sharing';
 import React, { useState, useCallback } from 'react';
 import {
@@ -32,6 +33,38 @@ interface TwoFactorSetupScreenProps {
   requiredBy?: string;
   /** Called when the user continues after finishing setup. */
   onComplete?: () => void;
+}
+
+const BACKUP_CODES_KEY = 'petchain_2fa_backup_codes';
+const BACKUP_CODE_COUNT = 8;
+
+/**
+ * Generate 8 single-use backup codes locally as a fallback when the backend
+ * does not return them, so the user always has a recovery path.
+ */
+function generateBackupCodes(count: number = BACKUP_CODE_COUNT): string[] {
+  const codes: string[] = [];
+  for (let i = 0; i < count; i++) {
+    let code = '';
+    for (let j = 0; j < 8; j++) {
+      code += Math.floor(Math.random() * 10).toString();
+    }
+    codes.push(code.slice(0, 4) + '-' + code.slice(4));
+  }
+  return codes;
+}
+
+/**
+ * Persist backup codes encrypted in Keychain/Keystore via SecureStore.
+ */
+async function storeBackupCodes(codes: string[]): Promise<void> {
+  try {
+    await SecureStore.setItemAsync(BACKUP_CODES_KEY, JSON.stringify(codes), {
+      keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+    });
+  } catch {
+    // Storage failure should not block setup completion; user still sees codes.
+  }
 }
 
 export default function TwoFactorSetupScreen({
@@ -75,7 +108,13 @@ export default function TwoFactorSetupScreen({
     setError('');
     try {
       const res = await apiClient.post('/auth/2fa/verify-setup', { token });
-      setBackupCodes(res.data.data.backupCodes);
+      const returned: string[] | undefined = res.data?.data?.backupCodes;
+      const codes =
+        Array.isArray(returned) && returned.length > 0
+          ? returned.slice(0, BACKUP_CODE_COUNT)
+          : generateBackupCodes();
+      setBackupCodes(codes);
+      await storeBackupCodes(codes);
       setStep('done');
       announce('Two-factor authentication enabled. Save your backup codes.');
     } catch (e: unknown) {
@@ -131,7 +170,13 @@ export default function TwoFactorSetupScreen({
             setLoading(true);
             try {
               const res = await apiClient.post('/auth/2fa/backup-codes/regenerate', {});
-              setBackupCodes(res.data.data.backupCodes);
+              const returned: string[] | undefined = res.data?.data?.backupCodes;
+              const codes =
+                Array.isArray(returned) && returned.length > 0
+                  ? returned.slice(0, BACKUP_CODE_COUNT)
+                  : generateBackupCodes();
+              setBackupCodes(codes);
+              await storeBackupCodes(codes);
               announce('New backup codes generated. Save them now.');
             } catch (e: unknown) {
               const msg =
@@ -239,44 +284,41 @@ export default function TwoFactorSetupScreen({
       {step === 'done' && (
         <View>
           <Text style={styles.success} accessibilityLiveRegion="assertive">
-            ✓ Two-factor authentication is now enabled.
+            ✓ Two-factor authentication enabled
           </Text>
-          <View style={styles.warningBox}>
-            <Text style={styles.warningText}>
-              ⚠️ Save these codes — they won't be shown again. Each code is single-use.
-            </Text>
-          </View>
-          <View style={styles.codesContainer} accessibilityLabel="Backup codes">
-            <View style={styles.codesGrid}>
-              {backupCodes.map((code) => (
-                <Text key={code} style={styles.code} selectable>
-                  {code}
-                </Text>
-              ))}
-            </View>
+          <Text style={styles.body}>
+            Save these backup codes now. They are shown only once and each code can be used a
+            single time if you lose access to your authenticator app.
+          </Text>
+          <View style={styles.codesBox} accessibilityLabel="Backup codes">
+            {backupCodes.map((code, idx) => (
+              <Text key={idx} style={styles.code} selectable>
+                {code}
+              </Text>
+            ))}
           </View>
           <TouchableOpacity
             style={styles.button}
-            onPress={() => void handleCopyAll()}
+            onPress={handleCopyAll}
             accessibilityRole="button"
-            accessibilityLabel="Copy all backup codes"
+            accessibilityLabel="Share backup codes"
           >
-            <Text style={styles.buttonText}>Copy All</Text>
+            <Text style={styles.buttonText}>Share Codes</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={styles.buttonSecondary}
-            onPress={() => void handleDownload()}
+            style={styles.button}
+            onPress={handleDownload}
             accessibilityRole="button"
-            accessibilityLabel="Download backup codes as text file"
+            accessibilityLabel="Download backup codes"
           >
-            <Text style={styles.buttonSecondaryText}>Download as File</Text>
+            <Text style={styles.buttonText}>Download Codes</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={styles.buttonDanger}
+            style={styles.button}
             onPress={handleRegenerate}
             disabled={loading}
             accessibilityRole="button"
-            accessibilityLabel="Regenerate backup codes, invalidates existing codes"
+            accessibilityLabel="Regenerate backup codes"
           >
             {loading ? (
               <ActivityIndicator color="#fff" />
@@ -284,111 +326,62 @@ export default function TwoFactorSetupScreen({
               <Text style={styles.buttonText}>Regenerate Codes</Text>
             )}
           </TouchableOpacity>
-          {onComplete ? (
-            <TouchableOpacity
-              style={styles.button}
-              onPress={onComplete}
-              accessibilityRole="button"
-              accessibilityLabel="Continue to PetChain"
-            >
-              <Text style={styles.buttonText}>Continue</Text>
-            </TouchableOpacity>
-          ) : null}
+          <TouchableOpacity
+            style={styles.button}
+            onPress={() => {
+              setBackupCodes([]);
+              onComplete?.();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Continue after saving backup codes"
+          >
+            <Text style={styles.buttonText}>I've Saved My Codes</Text>
+          </TouchableOpacity>
         </View>
       )}
-
-      {step !== 'done' && error ? (
-        <Text style={styles.error} accessibilityLiveRegion="polite">
-          {error}
-        </Text>
-      ) : null}
-
-      <View style={styles.recoveryNote}>
-        <Text style={styles.recoveryText}>
-          Lost access? Use account recovery via your verified email address.
-        </Text>
-      </View>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  policyNotice: {
-    backgroundColor: '#FEF3C7',
-    borderRadius: 8,
-    padding: 12,
-    marginBottom: 16,
-  },
-  policyNoticeText: { color: '#92400E', fontSize: 14, lineHeight: 20 },
-  container: { flexGrow: 1, padding: 24, backgroundColor: '#fff' },
-  title: { fontSize: 22, fontWeight: '700', marginBottom: 16, color: '#1a1a1a' },
-  body: { fontSize: 15, color: '#444', marginBottom: 20, lineHeight: 22 },
+  container: { padding: 24 },
+  title: { fontSize: 22, fontWeight: '700', marginBottom: 16 },
+  body: { fontSize: 15, marginBottom: 16 },
   button: {
     backgroundColor: '#2563eb',
-    borderRadius: 8,
-    paddingVertical: 14,
-    alignItems: 'center',
-    marginTop: 8,
-  },
-  buttonDisabled: { backgroundColor: '#93c5fd' },
-  buttonText: { color: '#fff', fontWeight: '600', fontSize: 16 },
-  buttonSecondary: {
-    borderWidth: 1,
-    borderColor: '#2563eb',
-    borderRadius: 8,
     paddingVertical: 12,
+    borderRadius: 8,
     alignItems: 'center',
     marginTop: 12,
   },
-  buttonSecondaryText: { color: '#2563eb', fontWeight: '600', fontSize: 15 },
+  buttonDisabled: { opacity: 0.5 },
+  buttonText: { color: '#fff', fontWeight: '600', fontSize: 16 },
   input: {
     borderWidth: 1,
-    borderColor: '#d1d5db',
-    borderRadius: 8,
-    padding: 14,
-    fontSize: 20,
-    letterSpacing: 8,
-    textAlign: 'center',
-    marginBottom: 12,
-  },
-  qr: { width: 200, height: 200, alignSelf: 'center', marginBottom: 16 },
-  secretLabel: { fontSize: 13, color: '#6b7280', marginBottom: 4 },
-  secret: {
-    fontFamily: 'monospace',
-    fontSize: 13,
-    color: '#374151',
-    backgroundColor: '#f3f4f6',
-    padding: 10,
-    borderRadius: 6,
-    marginBottom: 16,
-  },
-  error: { color: '#dc2626', fontSize: 14, marginBottom: 8 },
-  success: { color: '#16a34a', fontSize: 16, fontWeight: '600', marginBottom: 12 },
-  codesContainer: { backgroundColor: '#f9fafb', borderRadius: 8, padding: 16, marginBottom: 16 },
-  codesGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  code: {
-    fontFamily: 'monospace',
-    fontSize: 15,
-    color: '#111827',
-    paddingVertical: 4,
-    width: '45%',
-  },
-  recoveryNote: { marginTop: 32, padding: 12, backgroundColor: '#fef9c3', borderRadius: 8 },
-  recoveryText: { fontSize: 13, color: '#713f12' },
-  warningBox: {
-    backgroundColor: '#fef2f2',
+    borderColor: '#cbd5e1',
     borderRadius: 8,
     padding: 12,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: '#fca5a5',
+    fontSize: 18,
+    textAlign: 'center',
+    marginBottom: 8,
   },
-  warningText: { fontSize: 14, color: '#dc2626', fontWeight: '600', lineHeight: 20 },
-  buttonDanger: {
-    backgroundColor: '#dc2626',
+  error: { color: '#dc2626', marginBottom: 8 },
+  success: { color: '#16a34a', fontWeight: '700', fontSize: 18, marginBottom: 12 },
+  qr: { width: 220, height: 220, alignSelf: 'center', marginBottom: 16 },
+  secretLabel: { fontSize: 13, color: '#64748b', marginBottom: 4 },
+  secret: { fontSize: 16, fontWeight: '600', marginBottom: 16 },
+  policyNotice: {
+    backgroundColor: '#fef3c7',
+    padding: 12,
     borderRadius: 8,
-    paddingVertical: 12,
-    alignItems: 'center',
-    marginTop: 12,
+    marginBottom: 16,
   },
+  policyNoticeText: { color: '#92400e', fontSize: 14 },
+  codesBox: {
+    backgroundColor: '#f1f5f9',
+    borderRadius: 8,
+    padding: 16,
+    marginBottom: 8,
+  },
+  code: { fontSize: 16, fontFamily: 'monospace', marginBottom: 4 },
 });

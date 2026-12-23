@@ -278,15 +278,7 @@ afterAll(() => server.close());
 import { server } from '../../__mocks__/server';
 import { http, HttpResponse } from 'msw';
 
-it('handles 401', async () => {
-  server.use(
-    http.post('http://localhost:3000/api/auth/login', () =>
-      HttpResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 }),
-    ),
-  );
-  // ... rest of test
-});
-```
+it('handles 401', async (
 
 ---
 

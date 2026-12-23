@@ -123,6 +123,16 @@ const ATTACHMENT_UPLOAD_RESUME: AttachmentUploadResumePolicy = {
   maxResumeAttempts: Number(process.env.UPLOAD_MAX_RESUME_ATTEMPTS) || 5,
 };
 
+// Payment idempotency key cleanup policy (#1323)
+// Controls how often stale idempotency keys are purged and how long keys
+// remain valid before being considered stale.
+const PAYMENT_IDEMPOTENCY_CLEANUP = {
+  // Interval (ms) between cleanup runs. Defaults to 1 hour.
+  intervalMs: Number(process.env.PAYMENT_IDEMPOTENCY_CLEANUP_INTERVAL_MS) || 3600000,
+  // TTL (ms) after which an idempotency key is considered stale. Defaults to 24 hours.
+  ttlMs: Number(process.env.PAYMENT_IDEMPOTENCY_TTL_MS) || 86400000,
+} as const;
+
 // Typed config object
 const config = {
   env: ENV,
@@ -164,6 +174,7 @@ const config = {
   supportBundle: SUPPORT_BUNDLE_REDACTION,
 
   attachmentUploadResume: ATTACHMENT_UPLOAD_RESUME,
+  paymentIdempotencyCleanup: PAYMENT_IDEMPOTENCY_CLEANUP,
 } as const;
 
 export type AppConfig = typeof config;
