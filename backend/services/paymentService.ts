@@ -295,6 +295,62 @@ function initiatePayment(input: {
   return payment;
 }
 
+/**
+ * Verify a Stripe webhook signature using STRIPE_WEBHOOK_SECRET.
+ * Throws if the secret is not configured or the signature is invalid.
+ */
+function verifyWebhookSignature(rawBody: string | Buffer, signature: string | undefined): Stripe.Event {
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  if (!webhookSecret) {
+    throw new Error('STRIPE_WEBHOOK_SECRET is not configured');
+  }
+  if (!signature) {
+    throw new Error('Missing Stripe-Signature header');
+  }
+  return stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
+}
+
+/**
+ * Handle an incoming Stripe webhook event.
+ * Verifies the signature before processing; invalid signatures throw
+ * so the route can respond with HTTP 400 without processing the event.
+ */
+async function handleWebhookEvent(
+  rawBody: string | Buffer,
+  signature: string | undefined,
+): Promise<Stripe.Event> {
+  const event = verifyWebhookSignature(rawBody, signature);
+
+  switch (event.type) {
+    case 'payment_intent.succeeded': {
+      const intent = event.data.object as Stripe.PaymentIntent;
+      for (const payment of payments.values()) {
+        if (payment.providerTransactionId === intent.id && payment.status === 'pending') {
+          await confirmPayment(payment.id);
+          break;
+        }
+      }
+      break;
+    }
+    case 'payment_intent.payment_failed': {
+      const intent = event.data.object as Stripe.PaymentIntent;
+      for (const payment of payments.values()) {
+        if (payment.providerTransactionId === intent.id && payment.status === 'pending') {
+          payment.status = 'failed';
+          payment.updatedAt = now();
+          payments.set(payment.id, payment);
+          break;
+        }
+      }
+      break;
+    }
+    default:
+      break;
+  }
+
+  return event;
+}
+
 export default {
   getPlans,
   getSubscription,
@@ -304,4 +360,6 @@ export default {
   getPaymentHistory,
   cancelSubscription,
   initiatePayment,
+  verifyWebhookSignature,
+  handleWebhookEvent,
 };

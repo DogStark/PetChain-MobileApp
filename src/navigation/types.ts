@@ -73,7 +73,7 @@ export type PetStackParamList = {
   PetShare: { petId: string; petName: string };
   PetCareCard: { petId: string; petName: string };
   TravelCertificate: { petId: string; petName?: string };
-  TravelPackingChecklist: { petId: string; tripId?: string; tripName?: string };
+  TravelPackingChecklist: { petId: string; tripId?: string; tripName?: string; tripDate?: string };
   DosageCalculator: { petId?: string; species?: string; weightKg?: number };
   ReconciliationReport: { reportId?: string };
   TrustlineManager: undefined;
