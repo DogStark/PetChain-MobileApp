@@ -8,6 +8,14 @@
 import React from 'react';
 import { render, fireEvent, waitFor } from '@testing-library/react-native';
 
+jest.mock('../../utils/coSignReplayGuard', () => {
+  class CoSignReplayDetectedError extends Error {}
+  return {
+    CoSignReplayDetectedError,
+    hasCoSignReplayBeenDetected: jest.fn().mockResolvedValue(false),
+  };
+});
+
 import PendingCoSignScreen, {
   verifyCoSignPayload,
   buildCanonicalString,
@@ -15,6 +23,12 @@ import PendingCoSignScreen, {
   EXPECTED_NETWORK,
   type CoSignPayload,
 } from '../PendingCoSignScreen';
+import {
+  CoSignReplayDetectedError,
+  hasCoSignReplayBeenDetected,
+} from '../../utils/coSignReplayGuard';
+
+const mockHasCoSignReplayBeenDetected = hasCoSignReplayBeenDetected as jest.Mock;
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -73,6 +87,15 @@ describe('verifyCoSignPayload', () => {
     };
     const result = verifyCoSignPayload(tampered, 42, NOW);
     expect(result).toEqual({ valid: false, error: 'PAYLOAD_ALTERED' });
+  });
+
+  it('rejects a changed replay nonce', () => {
+    const payload = makePayload({ nonce: 'nonce-original' });
+    const altered = { ...payload, nonce: 'nonce-altered' };
+    expect(verifyCoSignPayload(altered, 42, NOW)).toEqual({
+      valid: false,
+      error: 'PAYLOAD_ALTERED',
+    });
   });
 
   it('rejects missing required fields', () => {
@@ -155,6 +178,9 @@ jest.mock('../../i18n', () => ({
         'pendingCoSign.error_SEQUENCE_INVALID': 'Invalid sequence.',
         'pendingCoSign.error_PAYLOAD_ALTERED': 'Payload has been altered.',
         'pendingCoSign.error_MISSING_FIELDS': 'Missing required fields.',
+        'pendingCoSign.error_REPLAY_DETECTED':
+          'Replay detected. This request was already submitted.',
+        'pendingCoSign.error_REPLAY_GUARD_UNAVAILABLE': 'Replay protection is unavailable.',
         'pendingCoSign.dismissInvalid': 'Dismiss',
         'pendingCoSign.approveError': 'Approval failed.',
         'pendingCoSign.screenLabel': 'Pending Co-Sign Screen',
@@ -184,31 +210,38 @@ function buildRoute(payloadOverrides: Partial<CoSignPayload> = {}, sequence = 42
 }
 
 describe('PendingCoSignScreen UI', () => {
-  it('renders canonical transaction details for a valid payload', () => {
-    const { getByText } = render(
-      <PendingCoSignScreen route={buildRoute()} navigation={buildNavigation()} />,
-    );
-    expect(getByText('Review Transaction')).toBeTruthy();
-    expect(getByText('tx-abc-001')).toBeTruthy();
-    expect(getByText('user-cosign-001')).toBeTruthy();
-    expect(getByText(EXPECTED_NETWORK)).toBeTruthy();
-    expect(getByText('42')).toBeTruthy();
+  beforeEach(() => {
+    mockHasCoSignReplayBeenDetected.mockResolvedValue(false);
   });
 
-  it('shows Approve and Reject buttons for valid payload', () => {
+  it('renders canonical transaction details for a valid payload', async () => {
     const { getByText } = render(
       <PendingCoSignScreen route={buildRoute()} navigation={buildNavigation()} />,
     );
-    expect(getByText('Approve')).toBeTruthy();
-    expect(getByText('Reject')).toBeTruthy();
+    await waitFor(() => {
+      expect(getByText('Review Transaction')).toBeTruthy();
+      expect(getByText('tx-abc-001')).toBeTruthy();
+      expect(getByText('user-cosign-001')).toBeTruthy();
+      expect(getByText(EXPECTED_NETWORK)).toBeTruthy();
+      expect(getByText('42')).toBeTruthy();
+    });
+  });
+
+  it('shows Approve and Reject buttons for valid payload', async () => {
+    const { getByText } = render(
+      <PendingCoSignScreen route={buildRoute()} navigation={buildNavigation()} />,
+    );
+    await waitFor(() => {
+      expect(getByText('Approve')).toBeTruthy();
+      expect(getByText('Reject')).toBeTruthy();
+    });
   });
 
   it('calls onApprove and navigates back on approval', async () => {
     const navigation = buildNavigation();
     const route = buildRoute();
-    const { getByText } = render(
-      <PendingCoSignScreen route={route} navigation={navigation} />,
-    );
+    const { getByText } = render(<PendingCoSignScreen route={route} navigation={navigation} />);
+    await waitFor(() => expect(getByText('Approve')).toBeTruthy());
     fireEvent.press(getByText('Approve'));
     await waitFor(() => {
       expect(route.params.onApprove).toHaveBeenCalledWith(route.params.payload);
@@ -265,12 +298,33 @@ describe('PendingCoSignScreen UI', () => {
     expect(getByText('Payload has been altered.')).toBeTruthy();
   });
 
+  it('shows replay-detected state when the request nonce was already consumed', async () => {
+    mockHasCoSignReplayBeenDetected.mockResolvedValue(true);
+    const { getByText } = render(
+      <PendingCoSignScreen route={buildRoute()} navigation={buildNavigation()} />,
+    );
+    expect(
+      await waitFor(() => getByText('Replay detected. This request was already submitted.')),
+    ).toBeTruthy();
+  });
+
+  it('shows replay-detected state when the submit callback rejects a replay', async () => {
+    const route = buildRoute();
+    route.params.onApprove.mockRejectedValue(new CoSignReplayDetectedError());
+    const { getByText } = render(
+      <PendingCoSignScreen route={route} navigation={buildNavigation()} />,
+    );
+    await waitFor(() => expect(getByText('Approve')).toBeTruthy());
+    fireEvent.press(getByText('Approve'));
+    expect(
+      await waitFor(() => getByText('Replay detected. This request was already submitted.')),
+    ).toBeTruthy();
+  });
+
   it('calls onReject and navigates back when Dismiss is pressed on invalid screen', () => {
     const navigation = buildNavigation();
     const route = buildRoute({ expiresAt: PAST });
-    const { getByText } = render(
-      <PendingCoSignScreen route={route} navigation={navigation} />,
-    );
+    const { getByText } = render(<PendingCoSignScreen route={route} navigation={navigation} />);
     fireEvent.press(getByText('Dismiss'));
     expect(route.params.onReject).toHaveBeenCalledWith(route.params.payload.txId);
     expect(navigation.goBack).toHaveBeenCalled();

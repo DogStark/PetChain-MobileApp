@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 import useOfflineSync from '../hooks/useOfflineSync';
@@ -35,6 +35,29 @@ const SyncBanner: React.FC = () => {
     AccessibilityInfo.announceForAccessibility(error);
   }, [error]);
 
+  // Countdown to the next scheduled retry. The retry service schedules the next
+  // attempt with exponential backoff + jitter; we surface the remaining time so
+  // the user knows when the next automatic attempt will happen.
+  const [retryCountdown, setRetryCountdown] = useState<number | null>(null);
+  useEffect(() => {
+    if (error === null) {
+      setRetryCountdown(null);
+      return;
+    }
+    const nextRetryAt = (error as unknown as { nextRetryAt?: number }).nextRetryAt;
+    if (typeof nextRetryAt !== 'number') {
+      setRetryCountdown(null);
+      return;
+    }
+    const update = () => {
+      const remaining = Math.max(0, Math.ceil((nextRetryAt - Date.now()) / 1000));
+      setRetryCountdown(remaining);
+    };
+    update();
+    const interval = setInterval(update, 1000);
+    return () => clearInterval(interval);
+  }, [error]);
+
   const hasNothingToShow = isOnline && pendingCount === 0 && !isSyncing && error === null;
 
   if (hasNothingToShow) return null;
@@ -65,6 +88,14 @@ const SyncBanner: React.FC = () => {
       {error && (
         <Text style={styles.errorText} accessibilityLiveRegion="assertive">
           {error}
+        </Text>
+      )}
+
+      {retryCountdown !== null && (
+        <Text style={styles.retryText} testID="sync-banner-retry-countdown">
+          {retryCountdown > 0
+            ? `Next retry in ${retryCountdown}s`
+            : 'Retrying now…'}
         </Text>
       )}
 
@@ -108,6 +139,11 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#d32f2f',
     marginTop: 6,
+  },
+  retryText: {
+    fontSize: 12,
+    color: '#ed6c02',
+    marginTop: 4,
   },
   lastSyncText: {
     fontSize: 12,

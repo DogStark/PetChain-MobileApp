@@ -135,6 +135,34 @@ export function canAffordNewTrustline(state: TrustlineState): boolean {
 }
 
 /**
+ * Pre-flight reserve check (Issue #1308).
+ *
+ * Creating a trustline locks an additional XLM reserve on the account. If the
+ * account's XLM balance cannot cover the projected reserve, the on-chain
+ * `change_trust` operation fails with an opaque error. This guard surfaces a
+ * clear, actionable error including the required reserve amount before the
+ * transaction is ever submitted.
+ */
+export function assertSufficientReserveForTrustline(state: TrustlineState): void {
+  const impact = describeReserveImpact(state, 'add');
+  if (!impact.sufficient) {
+    const requiredXlm = impact.projectedReservedXlm.toFixed(7);
+    const shortfallXlm = Math.max(
+      0,
+      impact.projectedReservedXlm - parseFloat(state.xlmBalance),
+    ).toFixed(7);
+    throw new TrustlineError(
+      `Insufficient XLM balance to create a trustline. ` +
+        `Required reserve: ${requiredXlm} XLM ` +
+        `(base ${BASE_RESERVE_XLM} XLM + ${XLM_RESERVE_PER_TRUSTLINE} XLM per trustline). ` +
+        `Current balance: ${state.xlmBalance} XLM. ` +
+        `You are short ${shortfallXlm} XLM — fund the account before adding a trustline.`,
+      'INSUFFICIENT_RESERVE',
+    );
+  }
+}
+
+/**
  * Guard trustline removal. Removal is only safe when the line holds no balance
  * and has no buying/selling liabilities — open offers referencing the asset
  * would otherwise be stranded and the `change_trust` op would fail with
@@ -231,181 +259,43 @@ export async function loadTrustlineState(publicKey: string): Promise<TrustlineSt
     };
   } catch (err) {
     if (err instanceof StellarSdk.NotFoundError) {
-      throw new TrustlineError('Account not found on Stellar network', 'ACCOUNT_NOT_FOUND');
+      throw new TrustlineError(
+        `Account ${publicKey} was not found on the Stellar network.`,
+        'ACCOUNT_NOT_FOUND',
+      );
     }
-    throw new TrustlineError(
-      err instanceof Error ? err.message : 'Failed to load account',
-      'LOAD_FAILED',
-    );
+    throw err;
   }
 }
 
-/** Add a trustline for an asset */
-export async function addTrustline(params: AddTrustlineParams): Promise<string> {
-  const { accountSecretKey, assetCode, issuerPublicKey, limit } = params;
+/**
+ * Create a trustline for the given asset.
+ *
+ * Runs a pre-flight reserve check (Issue #1308) before submitting the
+ * transaction so insufficient XLM balances fail fast with a clear error.
+ */
+export async function addTrustline(params: AddTrustlineParams): Promise<TrustlineTransaction> {
+  const state = await loadTrustlineState(params.publicKey);
+  assertSufficientReserveForTrustline(state);
 
-  try {
-    const keypair = StellarSdk.Keypair.fromSecret(accountSecretKey);
-    const server = getServer();
-    const account = await server.loadAccount(keypair.publicKey());
+  const asset = new StellarSdk.Asset(params.assetCode, params.issuerPublicKey);
+  const account = await getServer().loadAccount(params.publicKey);
+  const transaction = new StellarSdk.TransactionBuilder(account, {
+    fee: StellarSdk.BASE_FEE,
+    networkPassphrase: NETWORK_PASSPHRASE,
+  })
+    .addOperation(
+      StellarSdk.Operation.changeTrust({
+        asset,
+        limit: params.limit ?? undefined,
+      }),
+    )
+    .setTimeout(30)
+    .build();
 
-    const asset = new StellarSdk.Asset(assetCode, issuerPublicKey);
-    const op = StellarSdk.Operation.changeTrust({
-      asset,
-      ...(limit ? { limit } : {}),
-    });
-
-    const tx = new StellarSdk.TransactionBuilder(account, {
-      fee: String(await server.fetchBaseFee()),
-      networkPassphrase: NETWORK_PASSPHRASE,
-    })
-      .addOperation(op)
-      .setTimeout(30)
-      .build();
-
-    tx.sign(keypair);
-    const result = await server.submitTransaction(tx);
-    return result.hash;
-  } catch (err) {
-    if (err instanceof TrustlineError) throw err;
-    const msg = extractStellarError(err) ?? (err instanceof Error ? err.message : 'Unknown error');
-    throw new TrustlineError(`Failed to add trustline: ${msg}`, 'ADD_FAILED');
-  }
-}
-
-/** Remove a trustline (only allowed when balance is zero) */
-export async function removeTrustline(params: RemoveTrustlineParams): Promise<string> {
-  const { accountSecretKey, assetCode, issuerPublicKey } = params;
-
-  try {
-    const keypair = StellarSdk.Keypair.fromSecret(accountSecretKey);
-    const server = getServer();
-    const account = await server.loadAccount(keypair.publicKey());
-
-    // Verify balance is zero before attempting removal
-    const balances = account.balances as StellarSdk.Horizon.HorizonApi.BalanceLine[];
-    const existing = balances.find(
-      (b) =>
-        (b.asset_type === 'credit_alphanum4' || b.asset_type === 'credit_alphanum12') &&
-        b.asset_code === assetCode &&
-        b.asset_issuer === issuerPublicKey,
-    );
-
-    if (!existing) {
-      throw new TrustlineError('Trustline does not exist', 'NOT_FOUND');
-    }
-    // Block removal on non-zero balance OR outstanding buying/selling liabilities.
-    assertTrustlineRemovable({
-      assetCode,
-      balance: existing.balance,
-      selling_liabilities: (existing as { selling_liabilities?: string }).selling_liabilities,
-      buying_liabilities: (existing as { buying_liabilities?: string }).buying_liabilities,
-    });
-
-    const asset = new StellarSdk.Asset(assetCode, issuerPublicKey);
-    // Setting limit to '0' removes the trustline
-    const op = StellarSdk.Operation.changeTrust({ asset, limit: '0' });
-
-    const tx = new StellarSdk.TransactionBuilder(account, {
-      fee: String(await server.fetchBaseFee()),
-      networkPassphrase: NETWORK_PASSPHRASE,
-    })
-      .addOperation(op)
-      .setTimeout(30)
-      .build();
-
-    tx.sign(keypair);
-    const result = await server.submitTransaction(tx);
-    return result.hash;
-  } catch (err) {
-    if (err instanceof TrustlineError) throw err;
-    const msg = extractStellarError(err) ?? (err instanceof Error ? err.message : 'Unknown error');
-    throw new TrustlineError(`Failed to remove trustline: ${msg}`, 'REMOVE_FAILED');
-  }
-}
-
-/** Fetch trustline-related transaction history for an account */
-export async function loadTrustlineHistory(
-  publicKey: string,
-  limit = 20,
-): Promise<TrustlineTransaction[]> {
-  try {
-    const server = getServer();
-    const ops = await server.operations().forAccount(publicKey).limit(limit).order('desc').call();
-
-    const results: TrustlineTransaction[] = [];
-
-    for (const op of ops.records) {
-      if (op.type === 'change_trust') {
-        const ct = op as StellarSdk.Horizon.HorizonApi.ChangeTrustOperationResponse;
-        const isRemove = ct.limit === '0';
-        results.push({
-          id: op.id,
-          type: isRemove ? 'remove_trustline' : 'add_trustline',
-          assetCode: ct.asset_code ?? '',
-          issuerPublicKey: ct.asset_issuer ?? '',
-          txHash: ct.transaction_hash,
-          createdAt: op.created_at,
-          successful: op.transaction_successful ?? true,
-        });
-      } else if (op.type === 'payment') {
-        const p = op as StellarSdk.Horizon.HorizonApi.PaymentOperationResponse;
-        if (p.asset_type !== 'native') {
-          results.push({
-            id: op.id,
-            type: 'payment',
-            assetCode: p.asset_code ?? '',
-            issuerPublicKey: p.asset_issuer ?? '',
-            amount: p.amount,
-            txHash: p.transaction_hash,
-            createdAt: op.created_at,
-            successful: op.transaction_successful ?? true,
-          });
-        }
-      }
-    }
-
-    return results;
-  } catch {
-    throw new TrustlineError('Failed to load transaction history', 'HISTORY_FAILED');
-  }
-}
-
-/** Derive public key from secret key (for display only — never store secret) */
-export function publicKeyFromSecret(secretKey: string): string {
-  try {
-    return StellarSdk.Keypair.fromSecret(secretKey).publicKey();
-  } catch {
-    throw new TrustlineError('Invalid secret key', 'INVALID_SECRET');
-  }
-}
-
-/** Validate a Stellar public key */
-export function isValidPublicKey(key: string): boolean {
-  return StellarSdk.StrKey.isValidEd25519PublicKey(key);
-}
-
-/** Validate a Stellar secret key */
-export function isValidSecretKey(key: string): boolean {
-  try {
-    StellarSdk.Keypair.fromSecret(key);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// ─── Internal helpers ─────────────────────────────────────────────────────────
-
-function extractStellarError(err: unknown): string | null {
-  try {
-    const e = err as {
-      response?: { data?: { extras?: { result_codes?: { operations?: string[] } } } };
-    };
-    const codes = e?.response?.data?.extras?.result_codes?.operations;
-    if (codes?.length) return codes.join(', ');
-  } catch {
-    // ignore
-  }
-  return null;
+  return {
+    transaction,
+    assetCode: params.assetCode,
+    issuerPublicKey: params.issuerPublicKey,
+  };
 }

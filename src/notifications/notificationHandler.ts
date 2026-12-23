@@ -7,6 +7,8 @@
  * ignored safely and raw payloads are never logged.
  */
 
+import { isAllowedDeepLink } from '../navigation/deepLinks';
+
 export const CURRENT_PAYLOAD_VERSION = 3;
 
 /**
@@ -184,6 +186,19 @@ export function parseNotificationPayload(raw: unknown): ParseResult {
 }
 
 /**
+ * Validate a deep-link URL against the allowlisted route patterns. Invalid
+ * URLs are discarded with a warning log so crafted pushes cannot navigate to
+ * arbitrary internal routes.
+ */
+function validateDeepLinkUrl(url: string): string | undefined {
+  if (!isAllowedDeepLink(url)) {
+    console.warn('[notifications] Discarding invalid deep-link URL in payload');
+    return undefined;
+  }
+  return url;
+}
+
+/**
  * Handle an incoming notification payload. Returns the resolved intent or null
  * when the payload should be ignored. Raw payloads are never logged.
  */
@@ -192,5 +207,15 @@ export function handleNotificationPayload(raw: unknown): NotificationIntent | nu
   if (result.status !== 'ok') {
     return null;
   }
-  return result.intent;
+
+  const intent = result.intent;
+  if (intent.type === 'openUrl') {
+    const validatedUrl = validateDeepLinkUrl(intent.url);
+    if (!validatedUrl) {
+      return null;
+    }
+    return { ...intent, url: validatedUrl };
+  }
+
+  return intent;
 }

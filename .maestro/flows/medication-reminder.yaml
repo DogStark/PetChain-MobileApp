@@ -1,0 +1,65 @@
+appId: com.handsoff.app
+name: Medication Reminder Full Journey
+
+onStart:
+  - runScript: ../scripts/clearTestMedications.js
+
+tags:
+  - e2e
+  - medication
+
+---
+- launchApp:
+    clearState: true
+
+# 1. Login
+- tapOn:
+    id: "login-email-input"
+- inputText: "${TEST_USER_EMAIL}"
+- tapOn:
+    id: "login-password-input"
+- inputText: "${TEST_USER_PASSWORD}"
+- tapOn:
+    id: "login-submit-button"
+- assertVisible:
+    id: "home-screen"
+
+# 2. Add medication
+- tapOn:
+    id: "nav-medications"
+- assertVisible:
+    id: "medications-screen"
+- tapOn:
+    id: "add-medication-button"
+- tapOn:
+    id: "medication-name-input"
+- inputText: "${TEST_MEDICATION_NAME}"
+- tapOn:
+    id: "medication-dosage-input"
+- inputText: "10mg"
+- tapOn:
+    id: "medication-save-button"
+- assertVisible:
+    text: "${TEST_MEDICATION_NAME}"
+
+# 3. Fast-forward time to trigger the reminder
+- runScript: ../scripts/fastForwardTime.js
+- waitForAnimationToEnd
+
+# 4. Receive notification
+- openLink: "handsoff://notifications"
+- assertVisible:
+    id: "medication-reminder-notification"
+- tapOn:
+    id: "medication-reminder-notification"
+
+# 5. Confirm dose
+- assertVisible:
+    id: "confirm-dose-screen"
+- tapOn:
+    id: "confirm-dose-button"
+- assertVisible:
+    text: "Dose confirmed"
+
+# Teardown: clear test medication data
+- runScript: ../scripts/clearTestMedications.js
