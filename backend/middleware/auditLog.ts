@@ -38,5 +38,40 @@ export function attachAudit(req: AuditableRequest, _res: Response, next: NextFun
       outcome: outcome ?? 'success',
     });
   };
+
+  // HIPAA audit coverage: log medical-record reads and writes even on
+  // endpoints that do not call req.audit explicitly.
+  const originalUrl = req.originalUrl || req.url || '';
+  const isMedicalEndpoint =
+    /\/(medical-records|medications|vaccinations|vitals|photos|documents|appointments)(\/|$|\?)/i.test(originalUrl) ||
+    /\/pets\/[^/]+\/medical-records(?:\/|$|\?)/i.test(originalUrl);
+
+  if (isMedicalEndpoint && req.user) {
+    _res.once('finish', () => {
+      if (_res.statusCode < 200 || _res.statusCode >= 400) return;
+
+      const method = req.method.toUpperCase();
+      const action =
+        method === 'POST'
+          ? 'medical_record.created'
+          : method === 'PUT' || method === 'PATCH'
+            ? 'medical_record.updated'
+            : method === 'DELETE'
+              ? 'medical_record.deleted'
+              : 'medical_record.accessed';
+      const resourceId =
+        (req.params?.id as string | undefined) ??
+        (req.params?.petId as string | undefined) ??
+        (req.params?.recordId as string | undefined) ??
+        (req.params?.photoId as string | undefined) ??
+        (req.params?.documentId as string | undefined);
+
+      req.audit(action, 'medical_record', resourceId, {
+        method,
+        path: originalUrl,
+        statusCode: _res.statusCode,
+      });
+    });
+  }
   next();
 }

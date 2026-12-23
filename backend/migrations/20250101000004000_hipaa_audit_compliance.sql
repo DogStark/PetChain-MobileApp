@@ -6,16 +6,31 @@
 -- If table doesn't exist, create it with full schema
 CREATE TABLE IF NOT EXISTS audit_logs (
   id UUID PRIMARY KEY,
-  actor_id TEXT NOT NULL,
-  actor_email TEXT NOT NULL,
+  user_id TEXT,
+  actor_id TEXT,
+  actor_email TEXT,
   action TEXT NOT NULL,
   resource_type TEXT NOT NULL,
   resource_id TEXT,
   meta JSONB,
+  metadata JSONB,
   ip_address TEXT,
   user_agent TEXT,
+  role TEXT,
+  outcome TEXT DEFAULT 'success',
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- Add compatibility columns before indexes are created (for existing deployments).
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS ip_address TEXT;
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS user_agent TEXT;
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS user_id TEXT;
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS actor_id TEXT;
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS actor_email TEXT;
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS metadata JSONB;
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS meta JSONB;
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS role TEXT;
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS outcome TEXT DEFAULT 'success';
 
 -- Ensure indexes exist for query performance
 CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_id ON audit_logs(actor_id);
@@ -32,10 +47,6 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_resource_action
 CREATE INDEX IF NOT EXISTS idx_audit_logs_resource_date 
   ON audit_logs(resource_type, resource_id, created_at DESC);
 
--- Add columns if they don't exist (for existing deployments)
--- These commands are no-op if columns already exist
-ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS ip_address TEXT;
-ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS user_agent TEXT;
 
 -- Retention/archival tracking columns for HIPAA audit log lifecycle
 -- archived_at marks rows that have been exported to cold storage

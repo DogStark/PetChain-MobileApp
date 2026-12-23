@@ -68,6 +68,23 @@ export function validateFileLimits(
     };
   }
 
+  const mimeToExtension: Record<string, readonly string[]> = {
+    'application/pdf': ['pdf'],
+    'image/jpeg': ['jpg', 'jpeg'],
+    'image/png': ['png'],
+    'image/webp': ['webp'],
+    'image/heic': ['heic', 'heif'],
+  };
+  const dot = fileName.lastIndexOf('.');
+  const extension = dot >= 0 ? fileName.slice(dot + 1).toLowerCase() : '';
+  if (!extension || !mimeToExtension[mimeType]?.includes(extension)) {
+    return {
+      ok: false,
+      code: 'MIME_EXTENSION_MISMATCH',
+      message: 'The file extension does not match the declared file type.',
+    };
+  }
+
   // Check minimum size
   if (sizeBytes < limits.minFileSize) {
     return {

@@ -117,6 +117,8 @@ export default function RoutineStreakCalendar({
       if (!month) {
         setInternalMonth(next);
       }
+
+      export { RoutineStreakCalendar };
       onMonthChange?.(next);
     },
     [month, onMonthChange],

@@ -54,6 +54,7 @@ export type UploadErrorCode =
   | 'FILE_TOO_LARGE'
   | 'FILE_TOO_SMALL'
   | 'UNSUPPORTED_MIME_TYPE'
+  | 'MIME_EXTENSION_MISMATCH'
   | 'LOW_STORAGE'
   | 'UPLOAD_CANCELLED'
   | 'UNKNOWN';
@@ -221,6 +222,12 @@ export async function pickDocument(): Promise<{
   });
   if (result.canceled || !result.assets?.length) return null;
   const asset = result.assets[0];
+  const validation = validateFileLimits(
+    asset.name,
+    asset.mimeType ?? 'application/octet-stream',
+    asset.size ?? 1000,
+  );
+  if (!validation.ok) return null;
   return {
     uri: asset.uri,
     name: asset.name,
@@ -308,6 +315,7 @@ export async function uploadDocument(params: UploadDocumentParams): Promise<Docu
       FILE_TOO_LARGE: 'FILE_TOO_LARGE',
       FILE_TOO_SMALL: 'FILE_TOO_SMALL',
       UNSUPPORTED_MIME_TYPE: 'UNSUPPORTED_MIME_TYPE',
+      MIME_EXTENSION_MISMATCH: 'MIME_EXTENSION_MISMATCH',
     };
     const code = codeMap[validation.code] ?? 'UNKNOWN';
     const defaultMsg = validation.message;
@@ -316,7 +324,9 @@ export async function uploadDocument(params: UploadDocumentParams): Promise<Docu
         ? i18n.t('documentUpload.fileTooLarge', { defaultValue: defaultMsg })
         : code === 'FILE_TOO_SMALL'
           ? i18n.t('documentUpload.fileTooSmall', { defaultValue: defaultMsg })
-          : i18n.t('documentUpload.unsupportedMimeType', { defaultValue: defaultMsg });
+          : code === 'MIME_EXTENSION_MISMATCH'
+            ? i18n.t('documentUpload.mimeExtensionMismatch', { defaultValue: defaultMsg })
+            : i18n.t('documentUpload.unsupportedMimeType', { defaultValue: defaultMsg });
     throw new DocumentUploadError(localizedMsg, code, 400);
   }
 

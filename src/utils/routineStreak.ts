@@ -297,3 +297,31 @@ export function formatDayAccessibilityLabel(day: RoutineDay, t: TranslateFn): st
       return t('routineStreak.a11y.unknown', { date: dateLabel });
   }
 }
+
+export interface BreakRecoveryStatus {
+  broken: boolean;
+  incentive: string | null;
+  missedDoseDate: string | null;
+}
+
+export function getBreakRecoveryStatus(
+  days: RoutineDay[],
+  referenceDate: string,
+): BreakRecoveryStatus {
+  const index = indexDays(days);
+  let cursor = referenceDate;
+  for (let i = 0; i < 14; i += 1) {
+    const day = index.get(cursor);
+    if (day?.state === 'skipped') {
+      return {
+        broken: true,
+        missedDoseDate: cursor,
+        incentive:
+          'You can restart today. Log the next completed routine to begin recovering your streak.',
+      };
+    }
+    if (day?.state === 'completed') break;
+    cursor = addDays(cursor, -1);
+  }
+  return { broken: false, incentive: null, missedDoseDate: null };
+}

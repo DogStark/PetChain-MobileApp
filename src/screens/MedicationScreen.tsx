@@ -50,6 +50,11 @@ import {
 import { reviewService } from '../services/reviewService';
 import { formatLocalDate, formatLocalTime } from '../utils/dateLocale';
 import { useSecureScreen } from '../utils/secureScreen';
+import {
+  isMedicationLabelReviewComplete,
+  parseMedicationLabelText,
+  type MedicationLabelReviewData,
+} from '../services/medicationLabelOcrService';
 
 type Tab = 'list' | 'daily' | 'weekly';
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -114,6 +119,9 @@ const MedicationScreen: React.FC = () => {
   const [refillModalVisible, setRefillModalVisible] = useState(false);
   const [refillTargetMed, setRefillTargetMed] = useState<Medication | null>(null);
   const [newSupplyInput, setNewSupplyInput] = useState('');
+  const [ocrReviewVisible, setOcrReviewVisible] = useState(false);
+  const [ocrText, setOcrText] = useState('');
+  const [ocrDraft, setOcrDraft] = useState<MedicationLabelReviewData | null>(null);
 
   const {
     currentStep: formStep,
@@ -191,6 +199,36 @@ const MedicationScreen: React.FC = () => {
     setModalVisible(false);
     setDrugSuggestions([]);
     resetFormSteps();
+  };
+
+  const openOcrReview = () => {
+    setOcrText('');
+    setOcrDraft(null);
+    setOcrReviewVisible(true);
+  };
+
+  const applyOcrReview = () => {
+    if (!ocrDraft || !isMedicationLabelReviewComplete(ocrDraft)) {
+      showToast('Review the medication name and dosage before saving.', { variant: 'error' });
+      return;
+    }
+    setForm((current) => ({
+      ...current,
+      name: ocrDraft.name,
+      dosage: ocrDraft.dosage,
+      frequency: ocrDraft.frequency,
+      instructions: ocrDraft.instructions,
+      prescriberInfo: {
+        ...current.prescriberInfo,
+        name: ocrDraft.prescriberName,
+      },
+      pharmacyInfo: {
+        ...current.pharmacyInfo,
+        name: ocrDraft.pharmacyName,
+      },
+      refillDate: ocrDraft.refillDate,
+    }));
+    setOcrReviewVisible(false);
   };
 
   const handleNameChange = (value: string) => {
@@ -621,6 +659,16 @@ const MedicationScreen: React.FC = () => {
       <View style={styles.modalOverlay}>
         <ScrollView style={styles.modalContent}>
           <Text style={styles.modalTitle}>{editingMed ? 'Edit Medication' : 'Add Medication'}</Text>
+          {!editingMed ? (
+            <TouchableOpacity
+              style={styles.ocrButton}
+              onPress={openOcrReview}
+              accessibilityRole="button"
+              accessibilityLabel="Review medication label OCR"
+            >
+              <Text style={styles.ocrButtonText}>Review medication label OCR</Text>
+            </TouchableOpacity>
+          ) : null}
           <MultiStepFormHeader
             stepHeadingRef={formHeadingRef}
             announcement={formStepAnnouncement}
@@ -925,6 +973,67 @@ const MedicationScreen: React.FC = () => {
     </Modal>
   );
 
+  const renderOcrReviewModal = () => (
+    <Modal
+      visible={ocrReviewVisible}
+      animationType="slide"
+      transparent
+      onRequestClose={() => setOcrReviewVisible(false)}
+    >
+      <View style={styles.modalOverlay}>
+        <ScrollView style={[styles.modalContent, { paddingBottom: 30 }]}>
+          <Text style={styles.modalTitle}>Review medication label OCR</Text>
+          <Text style={styles.ocrDescription}>
+            Confirm every extracted field before it is added to the medication record.
+          </Text>
+          <TextInput
+            style={[styles.input, styles.textArea]}
+            placeholder="Recognized label text"
+            multiline
+            value={ocrText}
+            onChangeText={(value) => {
+              setOcrText(value);
+              setOcrDraft(parseMedicationLabelText(value));
+            }}
+          />
+          {ocrDraft ? (
+            <>
+              <TextInput
+                style={styles.input}
+                placeholder="Medication name"
+                value={ocrDraft.name}
+                onChangeText={(value) => setOcrDraft((draft) => draft ? { ...draft, name: value } : draft)}
+              />
+              <TextInput
+                style={styles.input}
+                placeholder="Dosage"
+                value={ocrDraft.dosage}
+                onChangeText={(value) => setOcrDraft((draft) => draft ? { ...draft, dosage: value } : draft)}
+              />
+              <TextInput
+                style={styles.input}
+                placeholder="Instructions"
+                value={ocrDraft.instructions}
+                onChangeText={(value) => setOcrDraft((draft) => draft ? { ...draft, instructions: value } : draft)}
+              />
+            </>
+          ) : null}
+          <View style={styles.modalActions}>
+            <TouchableOpacity
+              style={styles.cancelBtn}
+              onPress={() => setOcrReviewVisible(false)}
+            >
+              <Text style={styles.cancelBtnText}>Cancel</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.saveBtn} onPress={applyOcrReview}>
+              <Text style={styles.saveBtnText}>Confirm extracted data</Text>
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+
   const renderRefillModal = () => (
     <Modal
       visible={refillModalVisible}
@@ -1012,6 +1121,7 @@ const MedicationScreen: React.FC = () => {
       {tab === 'daily' && renderSchedule(todayDates())}
       {tab === 'weekly' && renderSchedule(weekDates())}
       {renderModal()}
+      {renderOcrReviewModal()}
       {renderRefillModal()}
     </View>
   );
@@ -1036,6 +1146,15 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   addBtnText: { color: '#fff', fontWeight: '600' },
+  ocrButton: {
+    backgroundColor: '#E8F1FF',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  ocrButtonText: { color: '#1F5FAF', fontWeight: '600' },
+  ocrDescription: { color: '#666', marginBottom: 12 },
   tabs: {
     flexDirection: 'row',
     backgroundColor: '#fff',
