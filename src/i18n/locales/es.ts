@@ -152,6 +152,7 @@ export default {
       'La protección contra repeticiones no está disponible. No se puede firmar esta solicitud ahora.',
     dismissInvalid: 'Descartar',
     approveError: 'Error al aprobar la transacción. Inténtalo de nuevo.',
+    alreadySubmitted: 'Esta transacción ya fue enviada desde este dispositivo.',
     screenLabel: 'Pantalla de co-firma pendiente',
     verificationFailed: 'Verificación fallida: %{error}',
   },

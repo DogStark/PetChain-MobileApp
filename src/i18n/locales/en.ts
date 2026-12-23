@@ -150,6 +150,7 @@ export default {
       'Replay protection is unavailable. This request cannot be signed right now.',
     dismissInvalid: 'Dismiss',
     approveError: 'Failed to approve transaction. Please try again.',
+    alreadySubmitted: 'This transaction was already submitted from this device.',
     screenLabel: 'Pending Co-Sign Screen',
     verificationFailed: 'Verification failed: %{error}',
   },

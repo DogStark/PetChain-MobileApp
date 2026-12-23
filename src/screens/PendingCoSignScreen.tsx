@@ -20,7 +20,12 @@ import {
 
 import { useI18n } from '../i18n';
 import type { RootStackScreenProps } from '../navigation/types';
-import { CoSignReplayDetectedError, hasCoSignReplayBeenDetected } from '../utils/coSignReplayGuard';
+import {
+  claimCoSignPayload,
+  releaseCoSignPayload,
+  CoSignReplayDetectedError,
+  hasCoSignReplayBeenDetected,
+} from '../utils/coSignReplayGuard';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -171,6 +176,12 @@ const PendingCoSignScreen: React.FC<Props> = ({ route, navigation }) => {
       );
       return;
     }
+    // Replay guard: claim before any await so a double-tap or a re-opened
+    // notification cannot hand the same payload to the signer twice.
+    if (!claimCoSignPayload(payload.payloadHash)) {
+      Alert.alert(t('common.error'), t('pendingCoSign.alreadySubmitted'));
+      return;
+    }
     setApproving(true);
     try {
       let replayDetected: boolean;
@@ -197,6 +208,8 @@ const PendingCoSignScreen: React.FC<Props> = ({ route, navigation }) => {
       await route.params.onApprove(payload);
       navigation.goBack();
     } catch (error) {
+      // Submission failed: release the claim so the user can retry.
+      releaseCoSignPayload(payload.payloadHash);
       if (error instanceof CoSignReplayDetectedError) {
         setVerification({ valid: false, error: 'REPLAY_DETECTED' });
         AccessibilityInfo.announceForAccessibility(
