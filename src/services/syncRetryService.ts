@@ -64,6 +64,49 @@ export type RetrySyncResult =
   | { outcome: 'permission-denied'; message: string }
   | { outcome: 'failed'; message: string };
 
+// ─── Backoff ──────────────────────────────────────────────────────────────────
+
+/** Base delay for the first retry attempt, in milliseconds. */
+export const SYNC_RETRY_BASE_DELAY_MS = 1_000;
+/** Upper bound for any retry delay, in milliseconds (5 minutes). */
+export const SYNC_RETRY_MAX_DELAY_MS = 5 * 60 * 1_000;
+
+/**
+ * Computes the delay before the next retry using exponential backoff with
+ * full jitter: `random(0, min(max, base * 2^attempt))`.
+ *
+ * Full jitter spreads retries across the whole window so a fleet of clients
+ * recovering from an outage does not retry in lockstep (thundering herd).
+ */
+export function computeRetryDelayMs(
+  attempt: number,
+  random: () => number = Math.random,
+): number {
+  const safeAttempt = Number.isFinite(attempt) ? Math.max(0, Math.floor(attempt)) : 0;
+  const exponential = SYNC_RETRY_BASE_DELAY_MS * 2 ** safeAttempt;
+  const capped = Math.min(SYNC_RETRY_MAX_DELAY_MS, exponential);
+  const r = random();
+  const jitter = Number.isFinite(r) ? Math.min(Math.max(r, 0), 1) : 0;
+  return Math.round(capped * jitter);
+}
+
+/**
+ * Returns the ISO timestamp of the next scheduled retry for a record, or null
+ * when the record has exhausted its automatic retries.
+ */
+export function getNextRetryAt(
+  record: Pick<SyncRetryRecord, 'attempts' | 'updatedAt'>,
+  maxRetries: number,
+  random: () => number = Math.random,
+): string | null {
+  const attempts = Number.isFinite(record.attempts) ? Math.max(0, record.attempts) : 0;
+  const limit = Number.isFinite(maxRetries) ? Math.max(0, maxRetries) : 0;
+  if (attempts >= limit) return null;
+  const base = Date.parse(record.updatedAt);
+  if (!Number.isFinite(base)) return null;
+  return new Date(base + computeRetryDelayMs(attempts, random)).toISOString();
+}
+
 // ─── Display helpers ──────────────────────────────────────────────────────────
 
 export const SYNC_ENTITY_LABELS: Record<SyncEntityType, string> = {
@@ -207,6 +250,8 @@ const syncRetryService = {
   retrySyncDetail,
   sanitizeSyncErrorMessage,
   formatRecordReference,
+  computeRetryDelayMs,
+  getNextRetryAt,
 };
 
 export default syncRetryService;

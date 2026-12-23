@@ -7,15 +7,24 @@
  * routing path, and both assets, and rejects any later quote that violates it.
  */
 
+jest.mock('../apiClient', () => ({
+  __esModule: true,
+  default: { post: jest.fn() },
+}));
+
 import {
   computeMinDestinationAmount,
   assertQuoteNotExpired,
   bindReviewedQuote,
   assertQuoteMatchesBinding,
+  submitPathPayment,
   PathPaymentValidationError,
   DEFAULT_SLIPPAGE_BPS,
   type PathPaymentQuote,
 } from '../stellarPathPaymentService';
+import apiClient from '../apiClient';
+
+const mockApiPost = apiClient.post as jest.Mock;
 
 const isoFromNow = (ms: number): string => new Date(Date.now() + ms).toISOString();
 
@@ -40,9 +49,9 @@ function makeQuote(overrides: Partial<PathPaymentQuote> = {}): PathPaymentQuote 
 }
 
 describe('computeMinDestinationAmount', () => {
-  it('applies the default 0.50% slippage tolerance', () => {
-    expect(computeMinDestinationAmount('100')).toBe('99.5000000');
-    expect(DEFAULT_SLIPPAGE_BPS).toBe(50);
+  it('applies the default 1% slippage tolerance', () => {
+    expect(computeMinDestinationAmount('100')).toBe('99.0000000');
+    expect(DEFAULT_SLIPPAGE_BPS).toBe(100);
   });
 
   it('applies an explicit tolerance in basis points', () => {
@@ -145,5 +154,45 @@ describe('assertQuoteMatchesBinding', () => {
     const binding = bindReviewedQuote(makeQuote());
     const stale = makeQuote({ expiresAt: isoFromNow(-1) });
     expect(() => assertQuoteMatchesBinding(binding, stale)).toThrow(/expired/);
+  });
+});
+
+describe('submitPathPayment', () => {
+  beforeEach(() => {
+    mockApiPost.mockResolvedValue({ data: {} });
+  });
+
+  it('aborts before submission when the fresh quote exceeds the reviewed tolerance', async () => {
+    await expect(
+      submitPathPayment({
+        paymentId: 'pay_1',
+        signedTransactionXdr: 'signed-xdr',
+        reviewedQuote: makeQuote({ destinationAmount: '100.0000000' }),
+        freshQuote: makeQuote({ destinationAmount: '98.9900000' }),
+      }),
+    ).rejects.toMatchObject({ code: 'SLIPPAGE_EXCEEDED' });
+
+    expect(mockApiPost).not.toHaveBeenCalled();
+  });
+
+  it('forwards the reviewed minimum and deadline when the fresh quote is within tolerance', async () => {
+    const reviewedQuote = makeQuote({ destinationAmount: '100.0000000' });
+    const freshQuote = makeQuote({ destinationAmount: '99.0000000' });
+
+    await submitPathPayment({
+      paymentId: 'pay_1',
+      signedTransactionXdr: 'signed-xdr',
+      reviewedQuote,
+      freshQuote,
+    });
+
+    expect(mockApiPost).toHaveBeenCalledWith(
+      '/payments/stellar/submit',
+      expect.objectContaining({
+        paymentId: 'pay_1',
+        minDestinationAmount: '99.0000000',
+        deadline: reviewedQuote.expiresAt,
+      }),
+    );
   });
 });

@@ -149,6 +149,34 @@ export function preserveScrollAnchor<T extends HasStableId>(
   return nextIndex >= 0 ? nextIndex : Math.min(topVisibleIndex, Math.max(0, next.length - 1));
 }
 
+/**
+ * Pick the virtualization preset for a dataset size. Small lists keep the
+ * default window; large pet/medical directories switch to the tighter `long`
+ * or `huge` windows so initial render stays bounded regardless of count.
+ */
+export function listSizeForCount(count: number): ListSize {
+  if (count >= 200) return 'huge';
+  if (count >= 50) return 'long';
+  return 'default';
+}
+
+/**
+ * Convenience helper for `FlatList` screens: returns the windowing props for
+ * the given item count plus a stable key extractor and, when a fixed row
+ * height is known, a `getItemLayout` implementation.
+ */
+export function virtualizedListConfig<T extends HasStableId>(
+  count: number,
+  rowHeight?: number,
+  headerHeight = 0,
+) {
+  return {
+    ...virtualizedListProps(listSizeForCount(count)),
+    keyExtractor: stableKeyExtractor,
+    ...(rowHeight !== undefined ? { getItemLayout: fixedItemLayout(rowHeight, headerHeight) } : {}),
+  };
+}
+
 export default {
   VIRTUALIZATION_PRESETS,
   virtualizedListProps,
@@ -156,4 +184,6 @@ export default {
   fixedItemLayout,
   variableItemLayout,
   preserveScrollAnchor,
+  listSizeForCount,
+  virtualizedListConfig,
 };

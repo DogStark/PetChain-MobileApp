@@ -56,6 +56,7 @@ const SYNC_QUEUE_KEY = '@sync_queue';
 const SYNC_STATUS_KEY = '@sync_status';
 const CONFLICTS_KEY = '@sync_conflicts';
 const RESOLUTIONS_KEY = '@sync_resolutions';
+const AUDIT_TRAIL_KEY = '@sync_audit_trail';
 const MAX_RETRIES = 3;
 
 const DEFAULT_STATUS: SyncStatus = {
@@ -241,6 +242,83 @@ export class SyncService {
   }
 
   /**
+   * Apply a user-chosen resolution for a pending conflict and log it to the
+   * local audit trail. Supports whole-record choices ('local' | 'remote') as
+   * well as a manual merge where the caller supplies the merged payload.
+   */
+  async applyConflictResolution(
+    conflict: ConflictRecord,
+    choice: 'local' | 'remote' | 'manual',
+    manualData?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    let resolved: Record<string, unknown>;
+    if (choice === 'local') {
+      resolved = { ...conflict.localData };
+    } else if (choice === 'remote') {
+      resolved = { ...conflict.serverData };
+    } else {
+      resolved = manualData ? { ...manualData } : { ...conflict.localData };
+    }
+
+    const key = `@${conflict.type}_${conflict.entityId}`;
+    await setItem(key, JSON.stringify(resolved));
+
+    // Remove the conflict from the pending list.
+    const conflicts = await this.getConflicts();
+    const remaining = conflicts.filter(
+      (c) => !(c.entityId === conflict.entityId && c.type === conflict.type),
+    );
+    await setItem(CONFLICTS_KEY, JSON.stringify(remaining));
+    await this.patchStatus({ conflicts: remaining });
+
+    // Record the resolution and append to the local audit trail.
+    const resolution: ConflictResolution = {
+      entityId: conflict.entityId,
+      type: conflict.type,
+      fieldChoices: this.buildFieldChoices(conflict, choice),
+      resolvedAt: Date.now(),
+    };
+    const resolutions = await this.getResolutions();
+    resolutions.push(resolution);
+    await setItem(RESOLUTIONS_KEY, JSON.stringify(resolutions));
+
+    await this.appendAuditEntry({
+      entityId: conflict.entityId,
+      type: conflict.type,
+      choice,
+      conflictingFields: conflict.conflictingFields || [],
+      resolvedAt: resolution.resolvedAt,
+    });
+
+    return resolved;
+  }
+
+  private buildFieldChoices(
+    conflict: ConflictRecord,
+    choice: 'local' | 'remote' | 'manual',
+  ): Record<string, 'local' | 'remote'> {
+    const choices: Record<string, 'local' | 'remote'> = {};
+    const fields = conflict.conflictingFields || [];
+    for (const field of fields) {
+      choices[field] = choice === 'remote' ? 'remote' : 'local';
+    }
+    return choices;
+  }
+
+  private async appendAuditEntry(entry: {
+    entityId: string;
+    type: SyncEntityType;
+    choice: 'local' | 'remote' | 'manual';
+    conflictingFields: string[];
+    resolvedAt: number;
+  }): Promise<void> {
+    const raw = await getItem(AUDIT_TRAIL_KEY);
+    const trail = raw ? (JSON.parse(raw) as unknown[]) : [];
+    trail.push(entry);
+    await setItem(AUDIT_TRAIL_KEY, JSON.stringify(trail));
+  }
+
+  /**
    * Field-aware merge. Fields that are identical on both sides (or only
    * present on one side) are merged automatically. Fields that differ are
    * reported as conflicting and left at the local value until the user
@@ -266,164 +344,77 @@ export class SyncService {
       const hasLocal = Object.prototype.hasOwnProperty.call(localData, key);
       const hasServer = Object.prototype.hasOwnProperty.call(serverData, key);
 
-      if (hasLocal && hasServer) {
-        if (this.isEqual(localData[key], serverData[key])) {
-          autoMergedFields.push(key);
-        } else {
-          conflictingFields.push(key);
-          // Keep local value pending user review; never silently drop it.
-          merged[key] = localData[key];
-        }
-      } else if (hasLocal) {
+      if (hasLocal && !hasServer) {
         merged[key] = localData[key];
         autoMergedFields.push(key);
-      } else {
+      } else if (!hasLocal && hasServer) {
+        merged[key] = serverData[key];
         autoMergedFields.push(key);
+      } else if (JSON.stringify(localData[key]) === JSON.stringify(serverData[key])) {
+        merged[key] = serverData[key];
+        autoMergedFields.push(key);
+      } else {
+        merged[key] = localData[key];
+        conflictingFields.push(key);
       }
     }
 
     return { merged, conflictingFields, autoMergedFields };
   }
 
-  private isEqual(a: unknown, b: unknown): boolean {
-    if (a === b) return true;
-    if (a === null || b === null || a === undefined || b === undefined) return false;
-    if (typeof a !== 'object' || typeof b !== 'object') return false;
-    try {
-      return JSON.stringify(a) === JSON.stringify(b);
-    } catch {
-      return false;
-    }
-  }
-
   private getVersion(data: Record<string, unknown>): string | undefined {
     const version = data.version ?? data.etag;
-    return version === undefined || version === null ? undefined : String(version);
-  }
-
-  // ── Conflict persistence & resolution ──
-
-  async getConflicts(): Promise<ConflictRecord[]> {
-    const stored = await getItem(CONFLICTS_KEY);
-    return stored ? (JSON.parse(stored) as ConflictRecord[]) : [];
+    return typeof version === 'string' ? version : undefined;
   }
 
   private async recordConflict(conflict: ConflictRecord): Promise<void> {
     const conflicts = await this.getConflicts();
-    const idx = conflicts.findIndex(
+    const existingIdx = conflicts.findIndex(
       (c) => c.entityId === conflict.entityId && c.type === conflict.type,
     );
-    if (idx >= 0) conflicts[idx] = conflict;
+    if (existingIdx >= 0) conflicts[existingIdx] = conflict;
     else conflicts.push(conflict);
-
     await setItem(CONFLICTS_KEY, JSON.stringify(conflicts));
     await this.patchStatus({ conflicts });
   }
 
-  /**
-   * Apply a user's field-level resolution. Records the choice so it is
-   * replay-safe, merges the chosen values, and clears the pending conflict.
-   */
-  async applyResolution(resolution: ConflictResolution): Promise<Record<string, unknown>> {
-    const conflicts = await this.getConflicts();
-    const conflict = conflicts.find(
-      (c) => c.entityId === resolution.entityId && c.type === resolution.type,
-    );
-
-    if (!conflict) {
-      throw new Error(`No pending conflict for ${resolution.type}:${resolution.entityId}`);
-    }
-
-    const merged: Record<string, unknown> = { ...conflict.serverData };
-    for (const [field, choice] of Object.entries(resolution.fieldChoices)) {
-      merged[field] = choice === 'local' ? conflict.localData[field] : conflict.serverData[field];
-    }
-
-    // Persist the resolved record locally.
-    const key = `@${conflict.type}_${conflict.entityId}`;
-    await setItem(key, JSON.stringify(merged));
-
-    // Record the resolution for replay-safety.
-    const stored = await getItem(RESOLUTIONS_KEY);
-    const resolutions: ConflictResolution[] = stored ? JSON.parse(stored) : [];
-    resolutions.push({ ...resolution, resolvedAt: Date.now() });
-    await setItem(RESOLUTIONS_KEY, JSON.stringify(resolutions));
-
-    // Clear the resolved conflict.
-    const remaining = conflicts.filter(
-      (c) => !(c.entityId === resolution.entityId && c.type === resolution.type),
-    );
-    await setItem(CONFLICTS_KEY, JSON.stringify(remaining));
-    await this.patchStatus({ conflicts: remaining });
-
-    return merged;
+  private async getConflicts(): Promise<ConflictRecord[]> {
+    const raw = await getItem(CONFLICTS_KEY);
+    return raw ? (JSON.parse(raw) as ConflictRecord[]) : [];
   }
 
-  async getResolutions(): Promise<ConflictResolution[]> {
-    const stored = await getItem(RESOLUTIONS_KEY);
-    return stored ? (JSON.parse(stored) as ConflictResolution[]) : [];
-  }
-
-  // ── Helpers ──
-  private async syncItem(item: SyncItem): Promise<void> {
-    let endpoint = `/${item.type}s`;
-
-    // Handle nested medical record endpoints
-    if (item.type === 'medicalRecord') {
-      const petId = item.data.petId as string;
-      if (petId) {
-        endpoint = `/pets/${petId}/medical-records`;
-      } else {
-        endpoint = '/medical-records';
-      }
-    }
-
-    switch (item.action) {
-      case 'create': {
-        await apiClient.post(endpoint, item.data);
-        break;
-      }
-      case 'update': {
-        const id = item.data.id as string;
-        await apiClient.put(`${endpoint}/${id}`, item.data);
-        break;
-      }
-      case 'delete': {
-        const delId = item.data.id as string;
-        await apiClient.delete(`${endpoint}/${delId}`);
-        break;
-      }
-    }
+  private async getResolutions(): Promise<ConflictResolution[]> {
+    const raw = await getItem(RESOLUTIONS_KEY);
+    return raw ? (JSON.parse(raw) as ConflictResolution[]) : [];
   }
 
   private async getQueue(): Promise<SyncItem[]> {
-    const stored = await getItem(SYNC_QUEUE_KEY);
-    return stored ? JSON.parse(stored) : [];
+    const raw = await getItem(SYNC_QUEUE_KEY);
+    return raw ? (JSON.parse(raw) as SyncItem[]) : [];
   }
 
-  async getStatus(): Promise<SyncStatus> {
-    const stored = await getItem(SYNC_STATUS_KEY);
-    return stored ? JSON.parse(stored) : DEFAULT_STATUS;
+  private async getStatus(): Promise<SyncStatus> {
+    const raw = await getItem(SYNC_STATUS_KEY);
+    return raw ? (JSON.parse(raw) as SyncStatus) : { ...DEFAULT_STATUS };
   }
 
-  private async patchStatus(updates: Partial<SyncStatus>): Promise<void> {
+  private async patchStatus(patch: Partial<SyncStatus>): Promise<void> {
     const current = await this.getStatus();
-    const next = { ...current, ...updates };
-
+    const next = { ...current, ...patch };
     await setItem(SYNC_STATUS_KEY, JSON.stringify(next));
     this.statusListeners.forEach((l) => l(next));
   }
+
+  private async syncItem(item: SyncItem): Promise<void> {
+    const endpoint = `/${item.type}s`;
+    if (item.action === 'delete') {
+      await apiClient.delete(`${endpoint}/${item.data.id}`);
+    } else if (item.action === 'create') {
+      await apiClient.post(endpoint, item.data);
+    } else {
+      await apiClient.put(`${endpoint}/${item.data.id}`, item.data);
+    }
+  }
 }
 
-// ==============================
-// FIX FOR TESTS (IMPORTANT)
-// ==============================
-
-// 👉 THIS is what fixes:
-// "SyncService is not a constructor"
-
-export const createSyncService = () => new SyncService();
-
-// Singleton for app usage
 export const syncService = new SyncService();
-export default syncService;

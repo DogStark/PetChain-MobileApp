@@ -245,7 +245,7 @@ describe('access-grant tokens', () => {
     const next = jest.fn();
     await requirePermission('pet:read')(req, res, next);
     expect(next).not.toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.status).toHaveBeenCalledWith(410);
     const body = res.json.mock.calls[0][0];
     expect(body.error.code).toBe('TOKEN_EXPIRED');
   });

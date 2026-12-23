@@ -28,6 +28,7 @@ import { useMinimumLoadingTime } from '../hooks/useMinimumLoadingTime';
 import petService, { type Pet } from '../services/petService';
 import subscriptionService, { type SubscriptionStatus } from '../services/subscriptionService';
 import { evaluateFreshness } from '../utils/freshness';
+import { directionalValue } from '../utils/rtl';
 import { useRetry } from '../utils/useRetry';
 
 interface Props {
@@ -290,7 +291,9 @@ const PetListScreen: React.FC<Props> = ({ onSelectPet, onAddPet, onAdoptPet }) =
             )}
             {!offlineStatus?.isOnline ? <Text style={styles.cachedChip}>Cached</Text> : null}
           </View>
-          {!isSelectionMode ? <Text style={styles.chevron}>›</Text> : null}
+          {!isSelectionMode ? (
+            <Text style={styles.chevron}>{directionalValue('›', '‹')}</Text>
+          ) : null}
         </TouchableOpacity>
       );
     },

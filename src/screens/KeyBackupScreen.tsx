@@ -15,6 +15,7 @@ import {
 
 import { requireBiometric } from '../services/authService';
 import keyBackupService from '../services/keyBackupService';
+import { useSecureScreen } from '../utils/secureScreen';
 
 type AuthState = 'auth_required' | 'authenticating' | 'authenticated' | 'generating' | 'hidden' | 'failed';
 
@@ -31,24 +32,7 @@ export default function KeyBackupScreen() {
   const idleTimeoutMs = 60000; // 1 minute
   const idleCheckIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Platform-specific screenshot blocking
-  React.useEffect(() => {
-    if (Platform.OS === 'android') {
-      // Set FLAG_SECURE on Android
-      const { UIManager } = require('react-native');
-      if (UIManager.setWindowSecureFlag) {
-        UIManager.setWindowSecureFlag(true);
-      }
-    }
-    return () => {
-      if (Platform.OS === 'android') {
-        const { UIManager } = require('react-native');
-        if (UIManager.setWindowSecureFlag) {
-          UIManager.setWindowSecureFlag(false);
-        }
-      }
-    };
-  }, []);
+  useSecureScreen();
 
   // Track app state (foreground/background)
   React.useEffect(() => {

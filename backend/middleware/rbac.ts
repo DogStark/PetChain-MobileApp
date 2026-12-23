@@ -185,12 +185,16 @@ export function requirePermission(permission: Permission) {
         userAgent: ua,
         outcome: 'denied',
       });
-      sendError(
-        res,
-        403,
-        isExpired ? 'TOKEN_EXPIRED' : 'TOKEN_REVOKED',
-        isExpired ? 'Access token has expired.' : 'Access token has been revoked.',
-      );
+      if (isExpired) {
+        sendError(
+          res,
+          410,
+          'TOKEN_EXPIRED',
+          'This shared link has expired. Ask the pet owner for a new link.',
+        );
+        return;
+      }
+      sendError(res, 403, 'TOKEN_REVOKED', 'This shared link has been revoked.');
       return;
     }
 

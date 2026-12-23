@@ -7,6 +7,9 @@ import { decimalToUnits, unitsToDecimal } from '../utils/decimal';
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CODE_LENGTH = 8;
 const PREMIUM_DAYS_PER_CONVERSION = 30;
+const QUALIFYING_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
+const CREDIT_TTL_MONTHS = 12;
+const REFERRAL_MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000;
 const MAX_PENDING_PER_DEVICE = 3;
 const CREDIT_SCALE = 2;
 const DEFAULT_INVOICE_PLAN = 'premium_monthly' as const;
@@ -95,6 +98,82 @@ function blockReferral(referral: StoredReferral, reason: string): StoredReferral
   return blocked;
 }
 
+/** True if `referredUserId` is already an upstream referrer of `referrerUserId` (A→B→A). */
+function wouldCreateReferralCycle(referrerUserId: string, referredUserId: string): boolean {
+  const visited = new Set<string>();
+  let current: string | undefined = referrerUserId;
+  while (current && !visited.has(current)) {
+    if (current === referredUserId) return true;
+    visited.add(current);
+    const upstream = [...store.referrals.values()].find((row) => row.referredUserId === current);
+    current = upstream?.referrerUserId;
+  }
+  return false;
+}
+
+function addMonths(date: Date, months: number): Date {
+  const next = new Date(date.getTime());
+  next.setUTCMonth(next.getUTCMonth() + months);
+  return next;
+}
+
+/** Marks active credits whose expiry has passed as expired. Returns the number expired. */
+export function expireReferralCredits(now: Date = new Date(), userId?: string): number {
+  let expired = 0;
+  for (const credit of store.referralCredits.values()) {
+    if (userId && credit.userId !== userId) continue;
+    if (credit.status !== 'active') continue;
+    if (Date.parse(credit.expiresAt) > now.getTime()) continue;
+    store.referralCredits.set(credit.id, { ...credit, status: 'expired' });
+    expired += 1;
+  }
+  return expired;
+}
+
+/**
+ * Converts pending referrals whose referred user has completed the qualifying period
+ * and has at least one medical record. Returns the number of conversions made.
+ */
+export function settleDueReferrals(now: Date = new Date(), referrerUserId?: string): number {
+  let converted = 0;
+  for (const referral of [...store.referrals.values()]) {
+    if (referral.status !== 'pending') continue;
+    if (referrerUserId && referral.referrerUserId !== referrerUserId) continue;
+    if (now.getTime() - Date.parse(referral.signupAt) < QUALIFYING_PERIOD_MS) continue;
+
+    const records = [...store.medicalRecords.values()]
+      .filter((record) => store.pets.get(record.petId)?.ownerId === referral.referredUserId)
+      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+    const firstRecord = records[0];
+    if (!firstRecord) continue;
+
+    const result = completeReferralConversion(referral.referredUserId, firstRecord.id, now);
+    if (result?.credit) converted += 1;
+  }
+  return converted;
+}
+
+/** Periodic maintenance: settles due referrals and expires stale credits. */
+export function runReferralMaintenance(now: Date = new Date()): {
+  converted: number;
+  expired: number;
+} {
+  return {
+    converted: settleDueReferrals(now),
+    expired: expireReferralCredits(now),
+  };
+}
+
+export function startReferralMaintenanceJob(): NodeJS.Timeout {
+  return setInterval(() => {
+    try {
+      runReferralMaintenance();
+    } catch (error) {
+      console.error('[referrals] maintenance run failed:', error);
+    }
+  }, REFERRAL_MAINTENANCE_INTERVAL_MS) as unknown as NodeJS.Timeout;
+}
+
 export function ensureReferralCode(userId: string): string {
   const existing = [...store.referralCodes.values()].find((row) => row.userId === userId);
   if (existing) return existing.code;
@@ -165,6 +244,20 @@ export function createPendingReferral(
   }
 
   if (deviceFingerprint) {
+    // The referrer's own signup device (recorded when they were referred) must not be reused.
+    const referrerOwnDevice = [...store.referrals.values()].some(
+      (row) => row.referredUserId === referrer.id && row.deviceFingerprint === deviceFingerprint,
+    );
+    if (referrerOwnDevice) {
+      return blockReferral(referral, 'matching_device');
+    }
+  }
+
+  if (wouldCreateReferralCycle(referrer.id, referred.id)) {
+    return blockReferral(referral, 'referral_cycle');
+  }
+
+  if (deviceFingerprint) {
     const deviceMatches = [...store.referrals.values()].filter(
       (row) => row.referrerUserId === referrer.id && row.deviceFingerprint === deviceFingerprint,
     );
@@ -193,6 +286,7 @@ export function createPendingReferral(
 export function completeReferralConversion(
   referredUserId: string,
   firstRecordId: string,
+  now: Date = new Date(),
 ): { referral: StoredReferral; credit?: StoredReferralCredit } | null {
   const referral = [...store.referrals.values()].find(
     (row) => row.referredUserId === referredUserId,
@@ -201,22 +295,17 @@ export function completeReferralConversion(
     return referral ? { referral } : null;
   }
 
+  if (now.getTime() - Date.parse(referral.signupAt) < QUALIFYING_PERIOD_MS) {
+    return { referral };
+  }
+
   const firstRecord = store.medicalRecords.get(firstRecordId);
   const firstRecordPet = firstRecord ? store.pets.get(firstRecord.petId) : undefined;
   if (!firstRecord || firstRecordPet?.ownerId !== referredUserId) {
     return { referral };
   }
 
-  const petRecordCount = [...store.medicalRecords.values()].filter((record) => {
-    const pet = store.pets.get(record.petId);
-    return pet?.ownerId === referredUserId;
-  }).length;
-
-  if (petRecordCount > 1) {
-    return { referral };
-  }
-
-  const t = new Date().toISOString();
+  const t = now.toISOString();
   const converted: StoredReferral = {
     ...referral,
     status: 'converted',
@@ -233,6 +322,7 @@ export function completeReferralConversion(
     amount: PREMIUM_DAYS_PER_CONVERSION,
     status: 'active',
     awardedAt: t,
+    expiresAt: addMonths(now, CREDIT_TTL_MONTHS).toISOString(),
   };
   store.referralCredits.set(credit.id, credit);
 
@@ -270,6 +360,7 @@ export function redeemReferralCredits(input: RedeemReferralCreditsInput): Referr
   }
   const invoiceUnits = decimalToUnits(invoiceTotal.toFixed(CREDIT_SCALE), CREDIT_SCALE);
 
+  expireReferralCredits(new Date(), userId);
   const activeCredits = [...store.referralCredits.values()]
     .filter((credit) => credit.userId === userId && credit.status === 'active')
     .sort((a, b) => new Date(a.awardedAt).getTime() - new Date(b.awardedAt).getTime());
@@ -319,6 +410,9 @@ export function redeemReferralCredits(input: RedeemReferralCreditsInput): Referr
 
 export function getReferralStats(userId: string): ReferralStats {
   const code = ensureReferralCode(userId);
+  const now = new Date();
+  settleDueReferrals(now, userId);
+  expireReferralCredits(now, userId);
   const referrals = [...store.referrals.values()].filter((row) => row.referrerUserId === userId);
   const credits = [...store.referralCredits.values()].filter((row) => row.userId === userId);
 

@@ -14,11 +14,17 @@
  * Sustained violations (≥ 3 consecutive 429s from the same key) are logged.
  */
 
-import { type Request, type Response } from 'express';
+import { randomUUID } from 'crypto';
+
+import { type Request, type RequestHandler, type Response } from 'express';
 import rateLimit, { type Options, type RateLimitRequestHandler } from 'express-rate-limit';
+import * as jwt from 'jsonwebtoken';
 import Redis from 'ioredis';
 import { RedisStore } from 'rate-limit-redis';
 
+import config from '../config';
+import apiKeyService from '../services/apiKeyService';
+import paymentService from '../services/paymentService';
 import { type AuthenticatedRequest } from './auth';
 
 // ---------------------------------------------------------------------------
@@ -259,21 +265,133 @@ export const blockchainRateLimiter: RateLimitRequestHandler = rateLimit({
 // Legacy alias — kept for backward compatibility with existing route mounts
 // ---------------------------------------------------------------------------
 
-/** @deprecated Use readRateLimiter or writeRateLimiter instead */
-export const dataRateLimiter: RateLimitRequestHandler = rateLimit({
-  ...sharedOptions,
-  windowMs: 60 * 1000,
-  max: 100,
-  keyGenerator: userOrIpKey,
-  store: makeStore('rl:data:'),
-  handler: (req: Request, res: Response) => {
-    const key = userOrIpKey(req);
-    trackViolation(`data:${key}`);
-    res.setHeader('Retry-After', 60);
-    res.status(429).json({
-      error: 'TOO_MANY_REQUESTS',
-      message: 'Rate limit exceeded. Please slow down.',
-      retryAfter: 60,
-    });
-  },
-});
+// ---------------------------------------------------------------------------
+// Tiered limiter — sliding window in Redis, per API key / user / IP
+//   API key client: 2000 req/min | premium user: 500 req/min | free or anonymous: 100 req/min
+// ---------------------------------------------------------------------------
+
+const TIER_LIMITS = { api: 2000, premium: 500, free: 100 } as const;
+type RateLimitTier = keyof typeof TIER_LIMITS;
+
+const WINDOW_MS = 60 * 1000;
+const TIERED_KEY_PREFIX = 'rl:tiered:';
+
+/**
+ * Atomic sliding-window log. Returns [allowed, remaining, retryAfterMs].
+ * Denied requests are not recorded, so a blocked client regains capacity as its oldest hit ages out.
+ */
+const SLIDING_WINDOW_LUA = `
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+redis.call('ZREMRANGEBYSCORE', key, '-inf', now - window)
+local count = redis.call('ZCARD', key)
+if count < limit then
+  redis.call('ZADD', key, now, ARGV[4])
+  redis.call('PEXPIRE', key, window)
+  return {1, limit - count - 1, 0}
+end
+local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+return {0, 0, tonumber(oldest[2]) + window - now}
+`;
+
+function extractApiKeySecret(req: Request): string | null {
+  const header = req.headers['x-api-key'];
+  if (typeof header === 'string' && header.trim()) {
+    return header.trim();
+  }
+  const auth = req.headers.authorization;
+  if (auth?.startsWith('ApiKey ')) {
+    return auth.slice('ApiKey '.length).trim();
+  }
+  return null;
+}
+
+function extractBearerToken(req: Request): string | null {
+  const auth = req.headers.authorization;
+  if (!auth?.startsWith('Bearer ')) return null;
+  return auth.slice('Bearer '.length).trim() || null;
+}
+
+/**
+ * Credentials are only trusted once verified. An unverified API key or JWT falls back to the
+ * IP tier; otherwise random X-Api-Key values would each buy a fresh 2000 req/min bucket.
+ */
+async function resolveTier(req: Request): Promise<{ key: string; tier: RateLimitTier }> {
+  const secret = extractApiKeySecret(req);
+  if (secret) {
+    try {
+      const apiKey = await apiKeyService.validateApiKey(secret);
+      if (apiKey) return { key: `apikey:${apiKey.id}`, tier: 'api' };
+    } catch {
+      // Expired or malformed key: treat as anonymous
+    }
+  }
+
+  const token = extractBearerToken(req);
+  if (token) {
+    try {
+      const payload = jwt.verify(token, config.app.jwtSecret) as { sub?: string };
+      if (payload.sub) {
+        const subscription = paymentService.getSubscription(payload.sub);
+        const isPremium = subscription !== null && subscription.plan !== 'free';
+        return { key: `user:${payload.sub}`, tier: isPremium ? 'premium' : 'free' };
+      }
+    } catch {
+      // Invalid token: authenticateJWT on the route rejects it; limit as anonymous
+    }
+  }
+
+  return { key: `ip:${ipKey(req)}`, tier: 'free' };
+}
+
+export const tieredRateLimiter: RequestHandler = async (req, res, next) => {
+  if (req.path === '/health' || req.path === '/ready' || res.locals.rateLimitChecked) {
+    return next();
+  }
+  res.locals.rateLimitChecked = true;
+
+  let result: { key: string; limit: number; allowed: boolean; remaining: number; retryAfterMs: number };
+  try {
+    const { key, tier } = await resolveTier(req);
+    const limit = TIER_LIMITS[tier];
+    const [allowed, remaining, retryAfterMs] = (await redisClient.eval(
+      SLIDING_WINDOW_LUA,
+      1,
+      `${TIERED_KEY_PREFIX}${key}`,
+      Date.now(),
+      WINDOW_MS,
+      limit,
+      randomUUID(),
+    )) as [number, number, number];
+    result = { key, limit, allowed: allowed === 1, remaining, retryAfterMs };
+  } catch (err) {
+    // Fail open: a Redis outage should not take the whole API down with it
+    console.error('[rateLimiter] Tiered check failed, allowing request:', (err as Error).message);
+    return next();
+  }
+
+  res.setHeader('X-RateLimit-Limit', result.limit);
+  if (result.allowed) {
+    res.setHeader('X-RateLimit-Remaining', result.remaining);
+    res.setHeader('Retry-After', 0);
+    return next();
+  }
+
+  const retryAfter = Math.max(1, Math.ceil(result.retryAfterMs / 1000));
+  trackViolation(result.key);
+  res.setHeader('X-RateLimit-Remaining', 0);
+  res.setHeader('Retry-After', retryAfter);
+  return res.status(429).json({
+    error: 'TOO_MANY_REQUESTS',
+    message: `Rate limit of ${result.limit} requests per minute exceeded. Try again in ${retryAfter} second${retryAfter === 1 ? '' : 's'}.`,
+    retryAfter,
+  });
+};
+
+/**
+ * @deprecated Route-level mounts are kept for compatibility and delegate to tieredRateLimiter.
+ * Each request is counted once, however many times the limiter is mounted.
+ */
+export const dataRateLimiter: RequestHandler = tieredRateLimiter;

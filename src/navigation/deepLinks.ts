@@ -82,6 +82,20 @@ export function parseDeepLink(url: string): ParsedDeepLink | null {
   return null;
 }
 
+/**
+ * Issue #1314: Validate a deep-link URL coming from an untrusted source (e.g. a
+ * notification payload) against the allowlisted route patterns above. Returns the
+ * parsed destination when valid, or null when the URL must be discarded.
+ */
+export function validateNotificationDeepLink(url: string): ParsedDeepLink | null {
+  const parsed = parseDeepLink(url);
+  if (!parsed) {
+    console.warn('[notifications] Discarding invalid deep-link URL:', url);
+    return null;
+  }
+  return parsed;
+}
+
 export async function gateDeepLinkURL(url: string): Promise<string> {
   const parsed = parseDeepLink(url);
   if (!parsed) return 'petchain://invalid-link';
@@ -101,4 +115,3 @@ export function takePendingAuthenticatedLink(): ParsedDeepLink | null {
   pendingAuthenticatedLink = null;
   return pending;
 }
-

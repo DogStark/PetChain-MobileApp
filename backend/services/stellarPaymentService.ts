@@ -21,6 +21,24 @@ const PREMIUM_PRICE_XLM = canonicalDecimal(process.env.PREMIUM_PRICE_XLM || '10'
 const OVERPAYMENT_TOLERANCE_STROOPS = decimalToUnits('0.001', 7);
 const REFUND_MEMO = 'PetChain refund';
 
+const DEFAULT_IDEMPOTENCY_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+const DEFAULT_IDEMPOTENCY_KEY_TTL_HOURS = 24;
+
+function parsePositiveNumber(value: string | undefined, fallback: number): number {
+  if (!value) return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+const IDEMPOTENCY_CLEANUP_INTERVAL_MS = parsePositiveNumber(
+  process.env.PAYMENT_IDEMPOTENCY_CLEANUP_INTERVAL_MS,
+  DEFAULT_IDEMPOTENCY_CLEANUP_INTERVAL_MS,
+);
+const IDEMPOTENCY_KEY_TTL_HOURS = parsePositiveNumber(
+  process.env.PAYMENT_IDEMPOTENCY_KEY_TTL_HOURS,
+  DEFAULT_IDEMPOTENCY_KEY_TTL_HOURS,
+);
+
 const server = new Horizon.Server(HORIZON_URL);
 
 export interface PaymentIntent {
@@ -111,7 +129,7 @@ async function reserveIdempotencyKey(record: {
   const insertResult = await query(
     `INSERT INTO payment_idempotency_keys
       (idempotency_key, source_account, destination_account, amount_xlm, memo, sequence_number, status, expires_at, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, 'processing', NOW() + INTERVAL '24 hours', NOW(), NOW())
+     VALUES ($1, $2, $3, $4, $5, $6, 'processing', NOW() + ($7 * INTERVAL '1 hour'), NOW(), NOW())
      ON CONFLICT (idempotency_key) DO NOTHING
      RETURNING idempotency_key`,
     [
@@ -121,6 +139,7 @@ async function reserveIdempotencyKey(record: {
       record.amountXlm,
       record.memo,
       record.sequenceNumber,
+      IDEMPOTENCY_KEY_TTL_HOURS,
     ],
   );
 
@@ -168,9 +187,22 @@ export async function cleanupExpiredPaymentIdempotencyKeys(now = new Date()): Pr
   return cleanupExpiredIdempotencyKeys(now);
 }
 
-export function startPaymentIdempotencyCleanupJob(intervalMs = 60 * 60 * 1000): NodeJS.Timeout {
+export function startPaymentIdempotencyCleanupJob(
+  intervalMs = IDEMPOTENCY_CLEANUP_INTERVAL_MS,
+): NodeJS.Timeout {
+  const runCleanup = async () => {
+    try {
+      const removed = await cleanupExpiredIdempotencyKeys();
+      console.log(
+        `[payment-idempotency-cleanup] removed ${removed} stale key(s) (ttl=${IDEMPOTENCY_KEY_TTL_HOURS}h)`,
+      );
+    } catch (error) {
+      console.error('[payment-idempotency-cleanup] cleanup run failed', error);
+    }
+  };
+
   const timer = setInterval(() => {
-    cleanupExpiredIdempotencyKeys().catch(() => undefined);
+    void runCleanup();
   }, intervalMs) as unknown as NodeJS.Timeout;
 
   timer.unref();
@@ -282,29 +314,4 @@ export async function processRefund(
     networkPassphrase: NETWORK_PASSPHRASE,
   })
     .addOperation(
-      Operation.payment({
-        destination: destinationAccount,
-        asset: Asset.native(),
-        amount: amountXlm,
-      }),
-    )
-    .addMemo(Memo.text(memo))
-    .setTimeout(30)
-    .build();
-
-  tx.sign(sourceKeypair);
-  try {
-    const result = await server.submitTransaction(tx);
-    await markIdempotencySubmitted(idempotencyKey, result.hash);
-    return result.hash;
-  } catch (error) {
-    await query(
-      `UPDATE payment_idempotency_keys
-       SET status = 'failed',
-           updated_at = NOW()
-       WHERE idempotency_key = $1`,
-      [idempotencyKey],
-    ).catch(() => undefined);
-    throw error;
-  }
-}
+      Operation.pa
