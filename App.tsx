@@ -20,6 +20,10 @@ import { ThemeProvider } from './src/context/ThemeContext';
 import { ToastProvider } from './src/context/ToastContext';
 import { getDeviceLanguage, isRTL } from './src/i18n';
 import AppNavigator, { handleNotificationDeepLink } from './src/navigation/AppNavigator';
+import {
+  storePendingAuthenticatedLink,
+  takePendingAuthenticatedLink,
+} from './src/navigation/deepLinks';
 import LockScreen from './src/screens/LockScreen';
 import {
   enableScreenCapturePrevention,
@@ -245,6 +249,117 @@ const runMigrations = async (
 // screen errors with the navigation breadcrumb attached.
 export { SentryErrorBoundary };
 
-// The remainder of App.tsx (root component, providers, navigator wiring) is
-// unchanged; screens rendered by AppNavigator are wrapped with
-// SentryErrorBoundary at the screen level.
+// Issue #1476: cold-start deep links that arrive before the user is
+// authenticated must be preserved so navigation can resume after login.
+// We capture the initial URL once at startup and stash it as a pending
+// authenticated link before the auth gate renders. The pending link is
+// consumed exactly once after successful authentication and is never
+// persisted across app restarts.
+const captureColdStartDeepLink = async (): Promise<void> => {
+  try {
+    const Linking = await import('expo-linking');
+    const initialUrl = await Linking.getInitialURL();
+    if (!initialUrl) return;
+    const validation = validateDeepLink(initialUrl);
+    if (!validation.isValid) return;
+    await storePendingAuthenticatedLink(initialUrl);
+  } catch {
+    // Deep link capture must never block app startup.
+  }
+};
+
+// Kick off cold-start capture immediately, before any auth gate renders.
+void captureColdStartDeepLink();
+
+// Issue #1476: after successful authentication, consume the pending link
+// (if any) and hand it to the navigator. The pending link is cleared on read
+// so it is used at most once and never survives an app restart.
+export const resumePendingAuthenticatedLink = async (): Promise<void> => {
+  try {
+    const pending = await takePendingAuthenticatedLink();
+    if (!pending) return;
+    await handleNotificationDeepLink(pending);
+  } catch {
+    // Navigation failures are surfaced by the navigator's error screen.
+  }
+};
+
+// Placeholder for the remaining startup wiring (providers, navigator, lock
+// screen, background tasks, etc.). The cold-start deep link capture above runs
+// before the auth gate, and `resumePendingAuthenticatedLink` is invoked by the
+// navigator once authentication succeeds.
+const App: React.FC = () => {
+  const [appState, setAppState] = useState<AppStateStatus>(AppState.currentState);
+  const { isReady } = useSplashGuard();
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      setAppState(nextState);
+      if (nextState === 'background') {
+        void persistAppBackground();
+      } else if (nextState === 'active') {
+        void persistAppForeground();
+      }
+    });
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    void registerBackgroundMedicationTask();
+    void reconcilePendingStellarTransactions();
+    void checkAppVersion();
+    void initializeWidgetService();
+    void registerNotificationActions();
+    const unsubscribe = watchNotificationActions((data) => {
+      void handleNotificationDeepLink(data);
+    });
+    return () => unsubscribe?.();
+  }, []);
+
+  useEffect(() => {
+    void loadLockTimeout();
+    void getLockTimeoutMs();
+    void getElapsedSinceBackground();
+    void clearPersistedTimestamps();
+    void enableScreenCapturePrevention();
+    void navigationQueueService.flush();
+    void Notifications.getPermissionsAsync();
+    void Sentry.captureMessage('app_started');
+  }, []);
+
+  if (!isReady) {
+    return <View style={styles.container} />;
+  }
+
+  return (
+    <ErrorBoundary>
+      <ThemeProvider>
+        <ToastProvider>
+          <PetProvider>
+            <ThemeTransitionView>
+              <AppNavigator />
+              <OfflineIndicator />
+              <UpdatePrompt />
+              <LockScreen />
+            </ThemeTransitionView>
+          </PetProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
+  );
+};
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+  },
+});
+
+if (isStorybookEnabled) {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  module.exports = require('./.storybook').default;
+} else {
+  module.exports = App;
+}
+
+export default App;
