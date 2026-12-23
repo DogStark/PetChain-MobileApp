@@ -48,7 +48,7 @@ import webhooksRouter from './routes/webhooks';
 import { getPoolStats } from '../config/database';
 import { checkHealth } from './health';
 import { attachAudit } from '../middleware/auditLog';
-import { authRateLimiter, dataRateLimiter, publicRateLimiter } from '../middleware/rateLimiter';
+import { authRateLimiter, dataRateLimiter, tieredRateLimiter } from '../middleware/rateLimiter';
 import activityRouter from '../src/routes/activity';
 import adminRouter from '../src/routes/admin';
 import anchorRouter from '../src/routes/anchor';
@@ -114,17 +114,8 @@ export function createApp(): Express {
 
   const api = express.Router();
 
-  // Rate limiting — public: 30 req/min per IP; authenticated routes use authRateLimiter
-  api.use(publicRateLimiter);
-
-  // Authenticated routes get a higher limit (300 req/min per user)
-  // Applied after authenticateJWT so req.user is available for key generation
-  api.use((req, res, next) => {
-    if ((req as import('../middleware/auth').AuthenticatedRequest).user) {
-      return authRateLimiter(req, res, next);
-    }
-    next();
-  });
+  // Rate limiting — tiered per API key (2000/min), user (500/min premium, 100/min free), or IP (100/min)
+  api.use(tieredRateLimiter);
 
   // --- Cache metrics (unauthenticated) ----------------------------------------
   api.get('/cache/metrics', (_req, res) => {
