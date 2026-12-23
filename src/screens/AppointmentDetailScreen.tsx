@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -10,6 +10,7 @@ import {
   Share,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -17,13 +18,13 @@ import { useTranslation } from 'react-i18next';
 
 import { getPetById } from '../services/petService';
 import { generateAppointmentCheckinQRCode } from '../services/qrService';
+import {
+  completeCarePlanTask,
+  createCarePlanTask,
+  getCarePlanTasks,
+  type CarePlanTask,
+} from '../services/appointmentService';
 import { recordCarePlanAcknowledgement } from '../services/auditTrailService';
-
-interface CarePlanTask {
-  id: string;
-  title: string;
-  details: string;
-}
 
 interface CarePlanAcknowledgementRecord {
   taskId: string;
@@ -39,6 +40,7 @@ interface AppointmentDetailScreenProps {
       petId: string;
       appointmentTitle?: string;
       appointmentDate?: string;
+      appointmentStatus?: string;
       currentUserId?: string;
       viewerRole?: 'owner' | 'vet';
     };
@@ -63,6 +65,7 @@ const AppointmentDetailScreen: React.FC<AppointmentDetailScreenProps> = ({ route
     petId,
     appointmentTitle,
     appointmentDate,
+    appointmentStatus,
     currentUserId = 'current-user',
     viewerRole = 'owner',
   } = route.params;
@@ -99,6 +102,31 @@ const AppointmentDetailScreen: React.FC<AppointmentDetailScreenProps> = ({ route
       rate: value.total === 0 ? 0 : Math.round((value.completed / value.total) * 100),
     }));
   }, [completedTaskIds.size, petId]);
+
+  const [tasks, setTasks] = useState<CarePlanTask[]>([]);
+  const [tasksLoading, setTasksLoading] = useState(false);
+  const [showCarePlanForm, setShowCarePlanForm] = useState(appointmentStatus === 'completed');
+  const [description, setDescription] = useState('');
+  const [dueDate, setDueDate] = useState('');
+  const [assignedCaregiver, setAssignedCaregiver] = useState('');
+  const [reminderAt, setReminderAt] = useState('');
+  const [savingTask, setSavingTask] = useState(false);
+
+  const loadTasks = useCallback(async () => {
+    setTasksLoading(true);
+    try {
+      const data = await getCarePlanTasks(appointmentId, true);
+      setTasks(data);
+    } catch {
+      // Keep screen usable even if task history cannot be loaded.
+    } finally {
+      setTasksLoading(false);
+    }
+  }, [appointmentId]);
+
+  useEffect(() => {
+    void loadTasks();
+  }, [loadTasks]);
 
   const onShowQR = async () => {
     try {
@@ -137,8 +165,34 @@ const AppointmentDetailScreen: React.FC<AppointmentDetailScreenProps> = ({ route
         url: qrUrl,
         title: 'PetChain Check-in QR',
       });
-    } catch (err) {
+    } catch {
       // ignore
+    }
+  };
+
+  const onAddTask = async () => {
+    if (!description.trim()) {
+      Alert.alert('Task description required', 'Please describe the care task.');
+      return;
+    }
+    setSavingTask(true);
+    try {
+      await createCarePlanTask(appointmentId, {
+        description: description.trim(),
+        dueDate: dueDate.trim() || undefined,
+        assignedCaregiver: assignedCaregiver.trim() || undefined,
+        reminderAt: reminderAt.trim() || undefined,
+      });
+      setDescription('');
+      setDueDate('');
+      setAssignedCaregiver('');
+      setReminderAt('');
+      await loadTasks();
+      Alert.alert('Care plan task saved', 'The task was added to this appointment.');
+    } catch (err) {
+      Alert.alert('Could not save task', String(err));
+    } finally {
+      setSavingTask(false);
     }
   };
 
@@ -165,6 +219,9 @@ const AppointmentDetailScreen: React.FC<AppointmentDetailScreenProps> = ({ route
     });
   };
 
+  const activeTasks = tasks.filter((task) => !task.completedAt && !task.archivedAt);
+  const archivedTasks = tasks.filter((task) => !!task.completedAt || !!task.archivedAt);
+
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
@@ -181,6 +238,92 @@ const AppointmentDetailScreen: React.FC<AppointmentDetailScreenProps> = ({ route
               <Text style={styles.buttonText}>Show Check-in QR</Text>
             )}
           </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.button, styles.secondaryButton]}
+            onPress={() => setShowCarePlanForm((v) => !v)}
+            accessibilityRole="button"
+            testID="toggle-care-plan-form"
+          >
+            <Text style={styles.buttonText}>
+              {showCarePlanForm ? 'Hide Care Plan' : 'Add Post-Visit Care Plan'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {showCarePlanForm && (
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>Post-visit care plan</Text>
+            <Text style={styles.helperText}>
+              Capture care instructions as actionable tasks when the visit is completed.
+            </Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Task description (e.g. Give antibiotic twice daily)"
+              value={description}
+              onChangeText={setDescription}
+              testID="care-plan-description"
+            />
+            <TextInput
+              style={styles.input}
+              placeholder="Due date (YYYY-MM-DD)"
+              value={dueDate}
+              onChangeText={setDueDate}
+              testID="care-plan-due-date"
+            />
+            <TextInput
+              style={styles.input}
+              placeholder="Assigned caregiver"
+              value={assignedCaregiver}
+              onChangeText={setAssignedCaregiver}
+              testID="care-plan-caregiver"
+            />
+            <TextInput
+              style={styles.input}
+              placeholder="Reminder (ISO datetime, optional)"
+              value={reminderAt}
+              onChangeText={setReminderAt}
+              testID="care-plan-reminder"
+            />
+            <TouchableOpacity style={styles.button} onPress={onAddTask} disabled={savingTask}>
+              {savingTask ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Save Task</Text>}
+            </TouchableOpacity>
+          </View>
+        )}
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Care plan tasks</Text>
+          {tasksLoading ? <ActivityIndicator /> : null}
+          {!tasksLoading && activeTasks.length === 0 && archivedTasks.length === 0 ? (
+            <Text style={styles.helperText}>No care plan tasks yet.</Text>
+          ) : null}
+          {activeTasks.map((task) => (
+            <View key={task.id} style={styles.taskRow}>
+              <View style={styles.taskMain}>
+                <Text style={styles.taskTitle}>{task.description}</Text>
+                {task.dueDate ? <Text style={styles.taskMeta}>Due: {task.dueDate}</Text> : null}
+                {task.assignedCaregiver ? <Text style={styles.taskMeta}>Caregiver: {task.assignedCaregiver}</Text> : null}
+                {task.reminderAt ? <Text style={styles.taskMeta}>Reminder: {task.reminderAt}</Text> : null}
+              </View>
+              <TouchableOpacity onPress={() => void onCompleteTask(task.id)} style={styles.completeButton}>
+                <Text style={styles.completeButtonText}>Done</Text>
+              </TouchableOpacity>
+            </View>
+          ))}
+
+          {archivedTasks.length > 0 && (
+            <View style={styles.historyBlock}>
+              <Text style={styles.historyTitle}>Completed task history</Text>
+              {archivedTasks.map((task) => (
+                <View key={task.id} style={styles.historyRow}>
+                  <Text style={styles.taskTitle}>{task.description}</Text>
+                  <Text style={styles.taskMeta}>
+                    Completed: {task.completedAt ?? task.archivedAt ?? 'yes'}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          )}
         </View>
 
         <View style={styles.section}>
@@ -300,8 +443,29 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderRadius: 10,
     alignItems: 'center',
+    minWidth: 240,
   },
+  secondaryButton: { backgroundColor: '#2563EB' },
   buttonText: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  card: {
+    marginHorizontal: 16,
+    marginTop: 16,
+    padding: 16,
+    borderRadius: 12,
+    backgroundColor: '#F9FAFB',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+  },
+  sectionTitle: { fontSize: 18, fontWeight: '700', marginBottom: 8, color: '#111827' },
+  helperText: { color: '#6B7280', marginBottom: 12 },
+  input: {
+    borderWidth: 1,
+    borderColor: '#D1D5DB',
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 10,
+    backgroundColor: '#fff',
+  },
   taskCard: {
     borderWidth: 1,
     borderColor: '#e5e7eb',
@@ -311,28 +475,27 @@ const styles = StyleSheet.create({
     backgroundColor: '#f9fafb',
   },
   taskHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  taskRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#E5E7EB',
+  },
+  taskMain: { flex: 1, paddingRight: 12 },
   taskTitle: { fontSize: 15, fontWeight: '600', color: '#111827', flex: 1, paddingRight: 8 },
   taskDetails: { marginTop: 6, color: '#4b5563' },
-  taskMeta: { marginTop: 10, color: '#047857', fontSize: 12 },
+  taskMeta: { color: '#6B7280', marginTop: 2, fontSize: 12 },
   badge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, fontSize: 12, overflow: 'hidden' },
   badgeDone: { backgroundColor: '#d1fae5', color: '#065f46' },
   badgePending: { backgroundColor: '#fef3c7', color: '#92400e' },
-  completeButton: {
-    marginTop: 10,
-    alignSelf: 'flex-start',
-    backgroundColor: '#111827',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 8,
-  },
-  completeButtonText: { color: '#fff', fontWeight: '600', fontSize: 13 },
+  completeButton: { backgroundColor: '#059669', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 },
+  completeButtonText: { color: '#fff', fontWeight: '600' },
   emptyText: { color: '#6b7280', marginTop: 8 },
-  historyRow: {
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f3f4f6',
-  },
-  historyTitle: { fontSize: 14, fontWeight: '500', color: '#111827' },
+  historyBlock: { marginTop: 16, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#D1D5DB' },
+  historyTitle: { fontSize: 15, fontWeight: '700', marginBottom: 8, color: '#374151' },
+  historyRow: { paddingVertical: 8, borderTopWidth: 1, borderTopColor: '#E5E7EB' },
   historyMeta: { marginTop: 4, color: '#6b7280', fontSize: 12 },
   summaryMetric: { fontSize: 14, fontWeight: '600', color: '#065f46', marginBottom: 8 },
   modalContainer: { flex: 1, backgroundColor: '#000' },

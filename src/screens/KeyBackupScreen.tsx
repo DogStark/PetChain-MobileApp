@@ -11,15 +11,20 @@ import {
   ActivityIndicator,
   AccessibilityInfo,
   Platform,
+  TextInput,
 } from 'react-native';
 
 import { requireBiometric } from '../services/authService';
 import keyBackupService from '../services/keyBackupService';
+import { useReAuthGate } from '../hooks/useReAuthGate';
 import { useSecureScreen } from '../utils/secureScreen';
 
 type AuthState = 'auth_required' | 'authenticating' | 'authenticated' | 'generating' | 'hidden' | 'failed';
 
 export default function KeyBackupScreen() {
+  const reAuth = useReAuthGate('KeyBackup', {
+    promptMessage: 'Authenticate to access key backup',
+  });
   const [authState, setAuthState] = React.useState<AuthState>('auth_required');
   const [mnemonic, setMnemonic] = React.useState<string | null>(null);
   const [shares, setShares] = React.useState<string[] | null>(null);
@@ -141,6 +146,46 @@ export default function KeyBackupScreen() {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (nav as any).navigate?.('Auth');
   }, [nav, clearSecrets]);
+
+  // Re-authentication gate (biometric/PIN) before rendering sensitive screen content.
+  if (!reAuth.isUnlocked) {
+    return (
+      <ScrollView contentContainerStyle={styles.container} scrollEnabled={false}>
+        <Text style={styles.title}>Secure Key Backup</Text>
+        <Text style={styles.message}>Confirm your identity before accessing key backup.</Text>
+        {(reAuth.status === 'checking' || reAuth.status === 'prompting') && <ActivityIndicator />}
+        {reAuth.status === 'locked' && (
+          <>
+            {reAuth.error ? <Text style={styles.errorText}>{reAuth.error}</Text> : null}
+            <TouchableOpacity style={styles.primaryButton} onPress={reAuth.retryBiometric}>
+              <Text style={styles.primaryButtonText}>Try Again</Text>
+            </TouchableOpacity>
+          </>
+        )}
+        {reAuth.status === 'pin' && (
+          <View style={{ marginTop: 16 }}>
+            <Text style={styles.message}>Enter your PIN to continue.</Text>
+            <TextInput
+              style={styles.pinInput}
+              value={reAuth.pin}
+              onChangeText={reAuth.setPin}
+              secureTextEntry
+              keyboardType="number-pad"
+              placeholder="PIN"
+              testID="keybackup-pin-input"
+            />
+            {reAuth.error ? <Text style={styles.errorText}>{reAuth.error}</Text> : null}
+            <TouchableOpacity style={styles.primaryButton} onPress={() => void reAuth.submitPin()}>
+              <Text style={styles.primaryButtonText}>Unlock</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+        <TouchableOpacity style={styles.secondaryButton} onPress={() => (nav as any).goBack?.()}>
+          <Text style={styles.secondaryButtonText}>Cancel</Text>
+        </TouchableOpacity>
+      </ScrollView>
+    );
+  }
 
   // Render authentication required state
   if (authState === 'auth_required' || authState === 'hidden') {
@@ -320,4 +365,13 @@ const styles = StyleSheet.create({
   },
   btnText: { color: '#fff', fontWeight: '700', fontSize: 16 },
   errorText: { color: '#d32f2f', fontSize: 14, marginTop: 12, marginBottom: 12 },
+  pinInput: {
+    borderWidth: 1,
+    borderColor: '#ccc',
+    borderRadius: 8,
+    padding: 12,
+    marginTop: 8,
+    marginBottom: 8,
+    backgroundColor: '#fff',
+  },
 });
