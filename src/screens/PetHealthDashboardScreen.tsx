@@ -35,6 +35,7 @@ interface Props {
   petName: string;
   onBack: () => void;
   onOpenMetrics: () => void;
+  onOpenThresholds?: () => void;
   onBookScreening?: (screeningType: string) => void;
 }
 
@@ -197,6 +198,7 @@ const PetHealthDashboardScreen: React.FC<Props> = ({
   petName,
   onBack,
   onOpenMetrics,
+  onOpenThresholds,
   onBookScreening,
 }) => {
   useSecureScreen();
@@ -321,10 +323,37 @@ const PetHealthDashboardScreen: React.FC<Props> = ({
         <TouchableOpacity onPress={onBack}>
           <Text style={styles.backText}>‹ Back</Text>
         </TouchableOpacity>
-        <Text style={styles.title}>{petName}</Text>
-        <TouchableOpacity onPress={() => void Share.share({ message: `${petName} health dashboard` })}>
-          <Text style={styles.shareText}>Share</Text>
-        </TouchableOpacity>
+        <Text style={styles.headerTitle} numberOfLines={1}>
+          {petName} · Dashboard
+        </Text>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <TouchableOpacity
+            onPress={onOpenMetrics}
+            style={styles.metricsBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Open health metrics"
+          >
+            <Text style={styles.metricsBtnText}>Metrics</Text>
+          </TouchableOpacity>
+          {onOpenThresholds ? (
+            <TouchableOpacity
+              onPress={onOpenThresholds}
+              style={styles.metricsBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Configure health thresholds"
+            >
+              <Text style={styles.metricsBtnText}>Thresholds</Text>
+            </TouchableOpacity>
+          ) : null}
+          <TouchableOpacity
+            onPress={() => void Share.share({ message: `${petName} health dashboard` })}
+            style={styles.metricsBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Share health dashboard"
+          >
+            <Text style={styles.metricsBtnText}>Share</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {data.healthScore !== null && (

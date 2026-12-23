@@ -364,6 +364,52 @@ const NotificationPreferencesScreen: React.FC<Props> = ({
           })}
         </View>
 
+        {/* ── By Pet ── */}
+        {pets.length > 0 && (
+          <>
+            <SectionHeader title="By Pet" />
+            {pets.map((pet) => {
+              const override = getPetOverride(pet.id);
+              return (
+                <View key={pet.id} style={styles.card}>
+                  <Text style={styles.petName}>{pet.name}</Text>
+                  <View style={styles.sep} />
+                  <Row
+                    label="Medication Reminders"
+                    value={override.medicationReminders ?? prefs.medicationReminders}
+                    onValueChange={(v) => updatePetOverride(pet.id, 'medicationReminders', v)}
+                  />
+                  <View style={styles.sep} />
+                  <Row
+                    label="Appointment Reminders"
+                    value={override.appointmentReminders ?? prefs.appointmentReminders}
+                    onValueChange={(v) => updatePetOverride(pet.id, 'appointmentReminders', v)}
+                  />
+                  <View style={styles.sep} />
+                  <Row
+                    label="Vaccination Alerts"
+                    value={override.vaccinationAlerts ?? prefs.vaccinationAlerts}
+                    onValueChange={(v) => updatePetOverride(pet.id, 'vaccinationAlerts', v)}
+                  />
+                </View>
+              );
+            })}
+          </>
+        )}
+
+        {saved && (
+          <Text style={styles.successText} accessibilityLiveRegion="polite">
+            ✓ Preferences saved
+          </Text>
+        )}
+
+        <SectionHeader title="Geofence Zones" />
+        <View style={styles.card}>
+          <Text style={styles.rowLabel}>
+            Per-pet geofence zones (Home, Vet clinic, Park) and enter/exit channel settings are configured from each pet profile.
+          </Text>
+        </View>
+
         {/* ── Save ── */}
         <TouchableOpacity
           style={[styles.saveBtn, saving && styles.saveBtnDisabled]}

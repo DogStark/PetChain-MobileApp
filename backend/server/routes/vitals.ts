@@ -3,6 +3,7 @@ import express from 'express';
 import { authenticateJWT, type AuthenticatedRequest } from '../../middleware/auth';
 import { query } from '../../src/db';
 import { ok, sendError } from '../response';
+import { evaluateVitalReading, getHealthThresholdAlerts } from '../../services/healthThresholdService';
 
 const router = express.Router();
 router.use(authenticateJWT);
@@ -179,7 +180,29 @@ router.post('/', async (req: AuthenticatedRequest, res) => {
     [petId, vitalType, value, unit, recordedAt ?? new Date().toISOString(), notes ?? null],
   );
 
-  return res.status(201).json(ok(result.rows[0], 'Vital recorded'));
+  const vital = result.rows[0] as { id: string; pet_id: string; vital_type: string; value: number };
+  try {
+    await evaluateVitalReading({
+      petId: String(petId),
+      vitalId: vital.id,
+      vitalType: String(vitalType),
+      value: Number(value),
+      recordedAt: (recordedAt as string) ?? new Date().toISOString(),
+    });
+  } catch {
+    // Threshold evaluation should not block vital recording.
+  }
+
+  return res.status(201).json(ok(vital, 'Vital recorded'));
+});
+
+/** GET /api/vitals/alerts/thresholds?petId= */
+router.get('/alerts/thresholds', async (req: AuthenticatedRequest, res) => {
+  const ownerId = req.user?.id;
+  if (!ownerId) return sendError(res, 401, 'UNAUTHORIZED', 'Authentication required');
+  const { petId } = req.query as Record<string, string | undefined>;
+  const alerts = await getHealthThresholdAlerts(ownerId, petId);
+  return res.json(ok(alerts));
 });
 
 /** DELETE /api/vitals/:id */
