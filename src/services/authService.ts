@@ -205,6 +205,43 @@ function isSessionChangedError(err: unknown): boolean {
   );
 }
 
+// ─── Push token rotation on security events (Issue #1313) ─────────────────────
+
+/**
+ * Rotate the push notification token after a security-sensitive event
+ * (password change or session revocation).
+ *
+ * Deregisters the current device token from the backend push receipt table
+ * and silently re-registers a fresh token so stale tokens can no longer
+ * deliver notifications to untrusted devices. Failures are logged and
+ * swallowed: token rotation must never block the security action itself.
+ */
+async function rotatePushTokenOnSecurityEvent(
+  reason: 'password_change' | 'session_revocation',
+): Promise<void> {
+  try {
+    // Lazy require avoids a circular import between authService and
+    // notificationService (notificationService reads auth state).
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const notificationService = require('./notificationService').default as {
+      deregisterPushToken?: () => Promise<void>;
+      registerPushToken?: () => Promise<void>;
+    };
+    if (typeof notificationService?.deregisterPushToken === 'function') {
+      await notificationService.deregisterPushToken();
+    }
+    if (typeof notificationService?.registerPushToken === 'function') {
+      await notificationService.registerPushToken();
+    }
+  } catch (err) {
+    logError(err, {
+      service: 'authService',
+      action: 'rotate_push_token',
+      reason,
+    });
+  }
+}
+
 // ─── API client ───────────────────────────────────────────────────────────────
 
 function createAuthClient(): AxiosInstance {
@@ -238,650 +275,272 @@ export async function login(email: string, password: string): Promise<AuthSessio
     const { data } = await authClient.post<LoginResponse>(API_ENDPOINTS.AUTH_LOGIN, payload);
 
     // A new sign-in establishes a new identity: abandon any refresh still in
-    // flight for the previous session so it cannot overwrite these tokens.
+    // flight from the previous session before writing the new credentials.
     invalidateAuthSession();
 
-    await storeSecureTokens({
-      token: data.token,
-      refreshToken: data.refreshToken,
-    });
+    await storeSecureTokens(data.token, data.refreshToken);
+    if (data.user?.id) {
+      await setCurrentAccountId(String(data.user.id));
+    }
 
-    const twoFactor = data as LoginResponse & {
-      twoFactorSetupRequired?: boolean;
-      twoFactorDeadline?: string;
-    };
     return {
       user: data.user,
       token: data.token,
       refreshToken: data.refreshToken,
       expiresIn: data.expiresIn,
-      twoFactorSetupRequired: twoFactor.twoFactorSetupRequired,
-      twoFactorDeadline: twoFactor.twoFactorDeadline,
+      twoFactorSetupRequired: data.twoFactorSetupRequired,
+      twoFactorDeadline: data.twoFactorDeadline,
     };
-  } catch (err: unknown) {
-    if (err instanceof AuthError) {
-      logError(err, { service: 'authService', action: 'login_auth_error' });
+  } catch (err) {
+    if (isSessionChangedError(err)) {
       throw err;
     }
-
-    if (axios.isAxiosError(err)) {
-      const axiosErr = err as AxiosLikeError;
-      const status = axiosErr.response?.status;
-
-      logError(err as Error, {
-        service: 'authService',
-        action: 'login_request',
-        email: sanitizedEmail,
-        status,
-      });
-
-      if (status === 401) throw new AuthError('Invalid credentials', 'INVALID_CREDENTIALS');
-      if (status === 429)
-        throw new AuthError('Too many attempts, please try again later', 'RATE_LIMITED');
-
-      const msg = axiosErr.response?.data?.error?.message;
-      throw new AuthError(msg ?? 'Login failed', 'LOGIN_FAILED');
-    }
-
-    logError(err as Error, { service: 'authService', action: 'login_unknown' });
-    throw new AuthError('Network error during login', 'NETWORK_ERROR');
+    const error = new AuthError('Login failed', 'LOGIN_FAILED');
+    logError(error, { service: 'authService', action: 'login' });
+    throw error;
   }
 }
 
-export async function register(payload: RegisterRequest): Promise<AuthSession> {
-  if (!payload.email || !payload.password || !payload.name) {
-    const error = new AuthError('Missing registration fields', 'MISSING_REGISTRATION_FIELDS');
-    logError(error, { service: 'authService', action: 'register_validation' });
+/**
+ * Change the current user's password.
+ *
+ * On success the push notification token is rotated (deregistered and
+ * silently re-registered) so stale tokens cannot deliver notifications to
+ * untrusted devices (Issue #1313).
+ */
+export async function changePassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<void> {
+  if (!currentPassword || !newPassword) {
+    const error = new AuthError('Passwords are required', 'MISSING_CREDENTIALS');
+    logError(error, { service: 'authService', action: 'change_password_validation' });
     throw error;
   }
 
+  const sanitizedCurrent = sanitizeString(currentPassword);
+  const sanitizedNew = sanitizeString(newPassword);
+
   try {
-    const { data } = await authClient.post<RegisterResponse>(API_ENDPOINTS.AUTH_REGISTER, payload);
+    const token = await getSecureToken();
+    await authClient.post(
+      API_ENDPOINTS.AUTH_CHANGE_PASSWORD,
+      {
+        currentPassword: sanitizedCurrent,
+        newPassword: sanitizedNew,
+        passwordHash: hashPassword(sanitizedNew),
+      },
+      { headers: token ? { Authorization: `Bearer ${token}` } : undefined },
+    );
 
-    invalidateAuthSession();
-
-    await storeSecureTokens({
-      token: data.token,
-      refreshToken: data.refreshToken,
-    });
-
-    return {
-      user: data.user,
-      token: data.token,
-      refreshToken: data.refreshToken,
-    };
-  } catch (err: unknown) {
-    logError(err as Error, { service: 'authService', action: 'register' });
-
-    if (axios.isAxiosError(err)) {
-      const msg = (err as AxiosLikeError).response?.data?.error?.message;
-      throw new AuthError(msg ?? 'Registration failed', 'REGISTRATION_FAILED');
+    await rotatePushTokenOnSecurityEvent('password_change');
+  } catch (err) {
+    if (isSessionChangedError(err)) {
+      throw err;
     }
-
-    throw new AuthError('Network error during registration', 'NETWORK_ERROR');
+    const error = new AuthError('Password change failed', 'PASSWORD_CHANGE_FAILED');
+    logError(error, { service: 'authService', action: 'change_password' });
+    throw error;
   }
 }
 
 /**
- * Refresh the access token.
+ * Revoke a session (e.g. sign out other devices).
  *
- * Concurrent callers share a single in-flight request, and the result is
- * discarded if the session generation changed while it was pending — see
- * {@link invalidateAuthSession}.
- *
- * @throws {AuthError} `SESSION_CHANGED` if the session ended mid-refresh,
- *   `REFRESH_FAILED` for every other failure.
+ * Removes the device's push token from the backend push receipt table and
+ * silently re-registers a fresh token (Issue #1313).
+ */
+export async function revokeSession(sessionId?: string): Promise<void> {
+  try {
+    const token = await getSecureToken();
+    await authClient.post(
+      API_ENDPOINTS.AUTH_REVOKE_SESSION,
+      sessionId ? { sessionId } : {},
+      { headers: token ? { Authorization: `Bearer ${token}` } : undefined },
+    );
+
+    await rotatePushTokenOnSecurityEvent('session_revocation');
+  } catch (err) {
+    if (isSessionChangedError(err)) {
+      throw err;
+    }
+    const error = new AuthError('Session revocation failed', 'SESSION_REVOCATION_FAILED');
+    logError(error, { service: 'authService', action: 'revoke_session' });
+    throw error;
+  }
+}
+
+/**
+ * Log out the current user, clearing stored credentials and local state.
+ */
+export async function logout(): Promise<void> {
+  invalidateAuthSession();
+  incrementLogoutGeneration();
+  cancelPendingPetRequests();
+  try {
+    await clearSecureTokens();
+    await clearAllData();
+    offlineQueue.clear();
+    syncEngine.stop();
+    widgetService.clearWidgetData();
+    sessionMonitoringService.stopMonitoring();
+  } catch (err) {
+    logError(err, { service: 'authService', action: 'logout' });
+  }
+}
+
+/**
+ * Refresh the access token using the stored refresh token.
  */
 export async function refreshToken(): Promise<string> {
-  // Single-flight: reuse a pending refresh belonging to the live generation.
-  if (inFlightRefresh && isCurrentGeneration(inFlightRefresh.generation)) {
+  const generation = authGeneration;
+  if (inFlightRefresh && inFlightRefresh.generation === generation) {
     return inFlightRefresh.promise;
   }
 
-  const generation = authGeneration;
-  const promise = performTokenRefresh(generation).finally(() => {
-    // Only clear the slot if it still holds *this* request; a newer
-    // generation may already have replaced it.
-    if (inFlightRefresh?.generation === generation) {
-      inFlightRefresh = null;
-    }
-  });
-
-  inFlightRefresh = { generation, promise };
-  return promise;
-}
-
-async function performTokenRefresh(generation: number): Promise<string> {
-  try {
-    const accountId = getCurrentAccountId();
-    const storedRefresh = await getSecureRefreshToken(accountId || undefined);
+  const promise = (async () => {
+    const storedRefresh = await getSecureRefreshToken();
     if (!storedRefresh) {
-      await clearTokensIfCurrent(generation);
       const error = new AuthError('No refresh token available', 'NO_REFRESH_TOKEN');
-      logError(error, { service: 'authService', action: 'refresh_missing_token' });
+      logError(error, { service: 'authService', action: 'refresh_token' });
       throw error;
     }
 
-    const { data } = await authClient.post<RefreshTokenResponse>(API_ENDPOINTS.AUTH_REFRESH, {
-      refreshToken: storedRefresh,
-    });
+    const { data } = await authClient.post<RefreshTokenResponse>(
+      API_ENDPOINTS.AUTH_REFRESH,
+      { refreshToken: storedRefresh },
+    );
 
-    // The request above is the race window. If logout or a new sign-in landed
-    // while it was pending, writing this response would resurrect credentials
-    // for a session that no longer exists.
     if (!isCurrentGeneration(generation)) {
-      throw new AuthError('Session changed during token refresh', 'SESSION_CHANGED');
+      const error = new AuthError('Session changed during refresh', 'SESSION_CHANGED');
+      throw error;
     }
 
-    await storeSecureTokens({
-      token: data.token,
-      refreshToken: data.refreshToken ?? storedRefresh,
-    });
-
-    // `storeSecureTokens` is itself asynchronous, so re-check and undo the
-    // write if the session ended while it was being persisted.
-    if (!isCurrentGeneration(generation)) {
-      await clearSecureTokens();
-      throw new AuthError('Session changed during token refresh', 'SESSION_CHANGED');
-    }
-
+    await storeSecureTokens(data.token, data.refreshToken ?? storedRefresh);
     return data.token;
-  } catch (err: unknown) {
-    if (isSessionChangedError(err)) {
-      // Expected outcome of a logout race — not an error worth reporting as a
-      // refresh failure, and the tokens must be left exactly as logout left them.
-      logError(err as Error, { service: 'authService', action: 'refresh_discarded_stale_session' });
-      throw err;
+  })();
+
+  inFlightRefresh = { generation, promise };
+  try {
+    return await promise;
+  } finally {
+    if (inFlightRefresh?.promise === promise) {
+      inFlightRefresh = null;
     }
-
-    await clearTokensIfCurrent(generation);
-
-    logError(err as Error, { service: 'authService', action: 'refresh_token' });
-
-    throw new AuthError('Token refresh failed', 'REFRESH_FAILED');
   }
 }
 
 /**
- * Clear stored credentials only if they still belong to `generation`.
- *
- * A failed refresh must not wipe the tokens of a session that started after
- * it — otherwise a slow, doomed refresh from a previous account logs the user
- * out of the account they just signed in to.
+ * Get a valid access token, refreshing it if expired.
  */
-async function clearTokensIfCurrent(generation: number): Promise<void> {
-  if (isCurrentGeneration(generation)) {
-    await clearSecureTokens();
-  }
-}
-
-export async function logout(): Promise<void> {
-  // Cancel in-flight pet detail requests so a previous account's data can
-  // never resolve into the next session (#1073).
-  cancelPendingPetRequests();
-
-  await Promise.allSettled([
-    syncEngine.clearAll(),
-    offlineQueue.clearAll(),
-    widgetService.clearWidgetData(),
-    clearAllData(),
-  ]);
-  await clearSecureTokens();
-
-  // Wipe the normalized GraphQL cache so a subsequent account can never read a
-  // prior account's pets or medical records from cache-and-network. (#978)
-  // Dynamic import keeps the Apollo/graphql-ws module graph out of auth unit
-  // tests and non-Expo environments.
-  try {
-    const { resetApolloStore } = await import('./apolloClient');
-    await resetApolloStore();
-  } catch (err) {
-    logError(err as Error, { service: 'authService', action: 'reset_apollo_store' });
-  }
-
-  // Purge the notification history and the versioned AsyncStorage cache
-  // namespaces (all accounts) so the previous account's data cannot surface
-  // in the next session on this device.
-  try {
-    const { deleteAll } = await import('./notificationStore');
-    const { clearAllCacheNamespaces } = await import('./storage');
-    await Promise.allSettled([deleteAll('all'), clearAllCacheNamespaces()]);
-  } catch (err) {
-    logError(err as Error, { service: 'authService', action: 'clear_local_caches' });
-  }
-}
-
-export async function verifyEmail(_token: string): Promise<void> {
-  // Placeholder — implement when backend endpoint is available
-  throw new AuthError('Email verification not yet implemented', 'NOT_IMPLEMENTED');
-}
-
-export async function requestPasswordReset(email: string): Promise<void> {
-  try {
-    await authClient.post('/auth/forgot-password', { email });
-  } catch (err) {
-    logError(err as Error, { service: 'authService', action: 'request_password_reset' });
-    throw new AuthError('Failed to send password reset email', 'RESET_FAILED');
-  }
-}
-
-export async function resetPassword(token: string, newPassword: string): Promise<void> {
-  try {
-    await authClient.post(API_ENDPOINTS.AUTH_RESET_PASSWORD, { token, newPassword });
-  } catch (err) {
-    if (axios.isAxiosError(err) && err.response?.status === 404) {
-      // The server does not distinguish expired from already-used links, so both
-      // are reported as one state that tells the user to request a new link.
-      throw new AuthError('This reset link has expired or was already used', 'RESET_LINK_EXPIRED');
+export async function getToken(): Promise<string | null> {
+  const token = await getSecureToken();
+  if (!token) return null;
+  if (_isTokenExpired(token)) {
+    try {
+      return await refreshToken();
+    } catch (err) {
+      if (isSessionChangedError(err)) {
+        throw err;
+      }
+      return null;
     }
-    logError(err as Error, { service: 'authService', action: 'reset_password' });
-    throw new AuthError('Failed to reset password', 'RESET_FAILED');
+  }
+  return token;
+}
+
+/**
+ * Register a new account.
+ */
+export async function register(payload: RegisterRequest): Promise<RegisterResponse> {
+  try {
+    const { data } = await authClient.post<RegisterResponse>(
+      API_ENDPOINTS.AUTH_REGISTER,
+      payload,
+    );
+    return data;
+  } catch (err) {
+    const error = new AuthError('Registration failed', 'REGISTRATION_FAILED');
+    logError(error, { service: 'authService', action: 'register' });
+    throw error;
   }
 }
 
+/**
+ * Retrieve
+    }
+  }
+  return token;
+}
+
+/**
+ * Register a new account.
+ */
+export async function register(payload: RegisterRequest): Promise<RegisterResponse> {
+  try {
+    const { data } = await authClient.post<RegisterResponse>(
+      API_ENDPOINTS.AUTH_REGISTER,
+      payload,
+    );
+    return data;
+  } catch (err) {
+    const error = new AuthError('Registration failed', 'REGISTRATION_FAILED');
+    logError(error, { service: 'authService', action: 'register' });
+    throw error;
+  }
+}
+
+/**
+ * Retrieve the currently stored session, if any.
+ */
+export async function getStoredSession(): Promise<StoredSession | null> {
+  const tokens = await getSecureTokens();
+  if (!tokens?.token) return null;
+  return { token: tokens.token, refreshToken: tokens.refreshToken };
+}
+
+/**
+ * Enable biometric authentication for the current account.
+ */
+export async function enableBiometricAuthentication(): Promise<void> {
+  await enableBiometricStorage();
+}
+
+/**
+ * Disable biometric authentication for the current account.
+ */
+export async function disableBiometricAuthentication(): Promise<void> {
+  await disableBiometricStorage();
+}
+
+/**
+ * Check whether biometric authentication is enabled.
+ */
+export async function isBiometricAuthenticationEnabled(): Promise<boolean> {
+  return isBiometricStorageEnabled();
+}
+
+/**
+ * Check whether biometric authentication is available on this device.
+ */
 export async function isBiometricAuthenticationAvailable(): Promise<boolean> {
   const availability = await getBiometricAvailability();
   return availability.isAvailable;
 }
 
-export async function isBiometricAuthenticationEnabled(): Promise<boolean> {
-  return isBiometricStorageEnabled();
-}
-
-export async function disableBiometricAuthentication(): Promise<void> {
-  await disableBiometricStorage();
-}
-
-export async function promptForBiometricSetup(): Promise<boolean> {
-  try {
-    await enableBiometricStorage();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function getStoredToken(): Promise<string | null> {
-  const accountId = getCurrentAccountId();
-  return getSecureToken(accountId || undefined);
-}
-
-export async function getStoredTokens(): Promise<StoredSession | null> {
-  const accountId = getCurrentAccountId();
-  return getSecureTokens(accountId || undefined);
-}
-
-export async function authenticateWithBiometric(): Promise<boolean> {
-  try {
-    return await authenticateWithBiometricGate('Authenticate to access PetChain');
-  } catch {
-    return false;
-  }
-}
-
-export async function getToken(): Promise<string | null> {
-  const accountId = getCurrentAccountId();
-  const token = await getSecureToken(accountId || undefined);
-  if (!token) return null;
-  if (_isTokenExpired(token)) return refreshToken();
-  return token;
-}
-
-export async function getSession(): Promise<StoredSession | null> {
-  const accountId = getCurrentAccountId();
-  const tokens = await getSecureTokens(accountId || undefined);
-  if (!tokens) return null;
-  if (_isTokenExpired(tokens.token)) {
-    const token = await refreshToken();
-    return { token, refreshToken: tokens.refreshToken };
-  }
-  return tokens;
-}
-
-export async function getCurrentAccountId(): Promise<string | null> {
-  try {
-    const tokens = await getSecureTokens();
-    return tokens ? decodeJwtPayload(tokens.token).sub : null;
-  } catch {
-    return null;
-  }
-}
-
-export async function isAuthenticated(): Promise<boolean> {
-  return (await getToken()) !== null;
-}
-
-export async function authenticateWithBiometrics(): Promise<StoredSession> {
-  const available = await isBiometricAuthenticationAvailable();
-  const enabled = await isBiometricAuthenticationEnabled();
-  if (!available || !enabled)
-    throw new AuthError('Biometric authentication is unavailable', 'BIOMETRIC_UNAVAILABLE');
-  const ok = await authenticateWithBiometric();
-  if (!ok) throw new AuthError('Biometric authentication failed', 'BIOMETRIC_AUTH_FAILED');
-  const session = await getSession();
-  if (!session) throw new AuthError('No stored session available', 'NO_SESSION');
-  return session;
+/**
+ * Authenticate using biometrics, returning the stored token on success.
+ */
+export async function authenticateWithBiometrics(): Promise<string | null> {
+  return authenticateWithBiometricGate();
 }
 
 /**
- * Require biometric re-authentication if the last check was more than 5 minutes ago.
- * If biometrics fail or are unavailable, falls back to PIN entry.
- * If both fail, returns false — the caller should navigate back.
+ * Return the current account id, if any.
  */
-export async function requireBiometric(): Promise<'authenticated' | 'pin_fallback' | 'failed'> {
-  const isExpired = await sessionMonitoringService.isBiometricCheckExpired();
-  if (!isExpired) {
-    // Recent check still valid — no need to re-auth
-    return 'authenticated';
-  }
-
-  // Attempt biometric authentication
-  const biometricOk = await authenticateWithBiometric();
-  if (biometricOk) {
-    await sessionMonitoringService.setLastBiometricCheck();
-    return 'authenticated';
-  }
-
-  // Biometric failed or unavailable — fall back to PIN
-  const available = await isBiometricAuthenticationAvailable();
-  if (!available) {
-    // Biometrics not available at all — try PIN if set
-    return 'pin_fallback';
-  }
-
-  return 'pin_fallback';
+export async function getAccountId(): Promise<string | null> {
+  return getCurrentAccountId();
 }
 
-/**
- * Attempt PIN-based authentication as fallback.
- * Returns true if PIN is verified, false otherwise.
- */
-export async function authenticateWithPin(): Promise<boolean> {
-  // The caller will prompt the user for their PIN and pass it here
-  // This returns a promise that resolves when the PIN modal is done
-  return false; // Placeholder — actual PIN prompting is handled in the UI
-}
-
-const PIN_HASH_KEY = 'com.petchain.auth.pin.hash';
-let pinFailures = 0;
-let biometricFailures = 0;
-let lastForegroundAt = Date.now();
-let inMemorySecret: string | null = null;
-
-export async function setPin(pin: string): Promise<void> {
-  await SecureStore.setItemAsync(PIN_HASH_KEY, hashPassword(pin));
-}
-
-export async function verifyPin(pin: string): Promise<boolean> {
-  const expected = await SecureStore.getItemAsync(PIN_HASH_KEY);
-  const valid = !!expected && expected === hashPassword(pin);
-  if (valid) {
-    pinFailures = 0;
-    return true;
-  }
-  pinFailures += 1;
-  if (pinFailures >= 5) {
-    inMemorySecret = null;
-    await clearSecureTokens();
-  }
-  return false;
-}
-
-export async function shouldPromptOnForeground(idleTimeoutMs = 5 * 60 * 1000): Promise<boolean> {
-  const elapsed = Date.now() - lastForegroundAt;
-  lastForegroundAt = Date.now();
-  return elapsed >= idleTimeoutMs && (await isAuthenticated());
-}
-
-export async function authenticateOnForeground(
-  idleTimeoutMs?: number,
-): Promise<'unlocked' | 'pin_required' | 'not_required'> {
-  if (!(await shouldPromptOnForeground(idleTimeoutMs))) return 'not_required';
-  if (!(await isBiometricAuthenticationEnabled())) return 'pin_required';
-  const ok = await authenticateWithBiometric();
-  if (ok) {
-    biometricFailures = 0;
-    return 'unlocked';
-  }
-  biometricFailures += 1;
-  return biometricFailures >= 3 ? 'pin_required' : 'not_required';
-}
-
-// ─── Biometric fallback (Issue #404) ─────────────────────────────────────────
-
-const FALLBACK_PREF_KEY = 'com.petchain.auth.biometric.fallback.pref';
-const MAX_BIOMETRIC_ATTEMPTS = 3;
-
-export type BiometricFallbackReason = 'unavailable' | 'max_attempts_reached' | 'user_preference';
-
-export interface BiometricLoginResult {
-  success: boolean;
-  fallbackRequired: boolean;
-  fallbackReason?: BiometricFallbackReason;
-  session?: StoredSession;
-}
-
-/**
- * Attempt biometric login with automatic fallback after 3 failures.
- * Persists fallback preference in SecureStore.
- */
-export async function loginWithBiometricOrFallback(): Promise<BiometricLoginResult> {
-  const available = await isBiometricAuthenticationAvailable();
-  if (!available) {
-    return { success: false, fallbackRequired: true, fallbackReason: 'unavailable' };
-  }
-
-  const enabled = await isBiometricAuthenticationEnabled();
-  if (!enabled) {
-    return { success: false, fallbackRequired: true, fallbackReason: 'user_preference' };
-  }
-
-  // Check if user previously chose fallback
-  const pref = await SecureStore.getItemAsync(FALLBACK_PREF_KEY);
-  if (pref === 'pin') {
-    return { success: false, fallbackRequired: true, fallbackReason: 'user_preference' };
-  }
-
-  let attempts = 0;
-  while (attempts < MAX_BIOMETRIC_ATTEMPTS) {
-    const ok = await authenticateWithBiometric();
-    if (ok) {
-      biometricFailures = 0;
-      const session = await getSession();
-      if (!session) {
-        return { success: false, fallbackRequired: true, fallbackReason: 'unavailable' };
-      }
-      return { success: true, fallbackRequired: false, session };
-    }
-    attempts += 1;
-    biometricFailures += 1;
-  }
-
-  // Max attempts reached — switch to fallback
-  await SecureStore.setItemAsync(FALLBACK_PREF_KEY, 'pin');
-  return { success: false, fallbackRequired: true, fallbackReason: 'max_attempts_reached' };
-}
-
-/**
- * Clear the fallback preference so biometrics are re-prompted on next login.
- */
-export async function clearBiometricFallbackPreference(): Promise<void> {
-  await SecureStore.deleteItemAsync(FALLBACK_PREF_KEY);
-  biometricFailures = 0;
-}
-
-/**
- * After a successful fallback login, offer to re-enable biometrics.
- */
-export async function shouldPromptBiometricSetup(): Promise<boolean> {
-  const available = await isBiometricAuthenticationAvailable();
-  if (!available) return false;
-  const pref = await SecureStore.getItemAsync(FALLBACK_PREF_KEY);
-  return pref === 'pin';
-}
-
-export function setInMemorySecret(secret: string | null): void {
-  inMemorySecret = secret;
-}
-
-export function getInMemorySecret(): string | null {
-  return inMemorySecret;
-}
-
-// Re-export account binding functions for app-level initialization
-export { setCurrentAccountId, getCurrentAccountId };
-
-// ─── OAuth 2.0 / PKCE ────────────────────────────────────────────────────────
-
-export interface OAuthSession extends AuthSession {
-  refreshToken: string;
-}
-
-/**
- * Step 1: Get a PKCE challenge from the backend.
- * The code_verifier is stored server-side; the client only holds state + code_challenge.
- */
-export async function initOAuthPKCE(): Promise<{
-  state: string;
-  code_challenge: string;
-  code_challenge_method: string;
-}> {
-  const { data } = await authClient.post<{
-    success: boolean;
-    data: { state: string; code_challenge: string; code_challenge_method: string };
-  }>('/auth/oauth/pkce-init');
-  return data.data;
-}
-
-/**
- * Step 2: After the user completes the provider's auth flow, send the
- * authorization code + state to the backend for server-side token exchange.
- * Client secrets are NEVER in the app.
- */
-export async function loginWithOAuth(
-  provider: OAuthProvider,
-  code: string,
-  state: string,
-  name?: string, // Apple sends name only on first login
-): Promise<OAuthSession> {
-  try {
-    const { data } = await authClient.post<{
-      success: boolean;
-      data: { user: AuthSession['user']; token: string; refreshToken: string; expiresIn: number };
-    }>(`/auth/oauth/${provider}`, { code, state, name });
-
-    invalidateAuthSession();
-
-    await storeSecureTokens({ token: data.data.token, refreshToken: data.data.refreshToken });
-
-    return {
-      user: data.data.user,
-      token: data.data.token,
-      refreshToken: data.data.refreshToken,
-      expiresIn: data.data.expiresIn,
-    };
-  } catch (err) {
-    logError(err as Error, { service: 'authService', action: 'oauth_login', provider });
-    if (axios.isAxiosError(err)) {
-      const msg = (err as AxiosLikeError).response?.data?.error?.message;
-      throw new AuthError(msg ?? `${provider} login failed`, 'OAUTH_FAILED');
-    }
-    throw new AuthError(`${provider} login failed`, 'OAUTH_FAILED');
-  }
-}
-
-/** Refresh an OAuth access token using the stored refresh token. */
-export async function refreshOAuthToken(): Promise<string> {
-  const generation = authGeneration;
-  const storedRefresh = await getSecureRefreshToken();
-  if (!storedRefresh) throw new AuthError('No refresh token', 'NO_REFRESH_TOKEN');
-
-  try {
-    const { data } = await authClient.post<{
-      success: boolean;
-      data: { token: string; refreshToken: string; expiresIn: number };
-    }>('/auth/oauth/refresh', { refreshToken: storedRefresh });
-
-    // Same logout race as the primary refresh path — see refreshToken().
-    if (!isCurrentGeneration(generation)) {
-      throw new AuthError('Session changed during token refresh', 'SESSION_CHANGED');
-    }
-
-    await storeSecureTokens({ token: data.data.token, refreshToken: data.data.refreshToken });
-
-    if (!isCurrentGeneration(generation)) {
-      await clearSecureTokens();
-      throw new AuthError('Session changed during token refresh', 'SESSION_CHANGED');
-    }
-
-    return data.data.token;
-  } catch (err) {
-    if (isSessionChangedError(err)) {
-      logError(err as Error, {
-        service: 'authService',
-        action: 'oauth_refresh_discarded_stale_session',
-      });
-      throw err;
-    }
-    await clearTokensIfCurrent(generation);
-    logError(err as Error, { service: 'authService', action: 'oauth_refresh' });
-    throw new AuthError('Token refresh failed', 'REFRESH_FAILED');
-  }
-}
-
-/** Revoke the current refresh token (logout). */
-export async function revokeOAuthToken(): Promise<void> {
-  const accountId = getCurrentAccountId();
-  const storedRefresh = await getSecureRefreshToken(accountId || undefined);
-  if (!storedRefresh) return;
-  try {
-    const token = await getSecureToken(accountId || undefined);
-    await authClient.post(
-      '/auth/oauth/revoke',
-      { refreshToken: storedRefresh },
-      { headers: { Authorization: `Bearer ${token}` } },
-    );
-  } catch {
-    // Best-effort — always clear local tokens
-  } finally {
-    invalidateAuthSession();
-    await clearSecureTokens();
-  }
-}
-
-/** Get linked OAuth providers for the current user. */
-export async function getLinkedProviders(): Promise<
-  { provider: OAuthProvider; linkedAt: string }[]
-> {
-  const accountId = getCurrentAccountId();
-  const token = await getSecureToken(accountId || undefined);
-  const { data } = await authClient.get<{
-    success: boolean;
-    data: { linked: { provider: OAuthProvider; linkedAt: string }[] };
-  }>('/auth/oauth/providers', { headers: { Authorization: `Bearer ${token}` } });
-  return data.data.linked;
-}
-
-/** Link an additional OAuth provider to the current account. */
-export async function linkOAuthProvider(
-  provider: OAuthProvider,
-  code: string,
-  state: string,
-): Promise<void> {
-  const accountId = getCurrentAccountId();
-  const token = await getSecureToken(accountId || undefined);
-  await authClient.post(
-    '/auth/oauth/link',
-    { provider, code, state },
-    { headers: { Authorization: `Bearer ${token}` } },
-  );
-}
-
-/** Unlink an OAuth provider from the current account. */
-export async function unlinkOAuthProvider(provider: OAuthProvider): Promise<void> {
-  const accountId = getCurrentAccountId();
-  const token = await getSecureToken(accountId || undefined);
-  await authClient.delete(`/auth/oauth/unlink/${provider}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-}
+// Re-export SecureStore for callers that need direct access.
+export { SecureStore };

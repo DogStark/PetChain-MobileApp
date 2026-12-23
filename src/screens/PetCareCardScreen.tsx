@@ -10,6 +10,8 @@ import {
   View,
 } from 'react-native';
 
+import { SvgXml } from 'react-native-svg';
+
 import type { Pet } from '../models/Pet';
 import {
   buildCareCardPreview,
@@ -22,6 +24,7 @@ import {
   type CareCardExpiry,
   type CareCardField,
 } from '../services/careCardService';
+import { sharePetEmergencyQRImage, renderPetEmergencyQRSvg } from '../services/qrCodeService';
 import { PetSharingError } from '../services/petProfileSharingService';
 import { getPetById } from '../services/petService';
 
@@ -48,8 +51,9 @@ const PetCareCardScreen: React.FC<Props> = ({ petId, petName, onBack }) => {
   const [selected, setSelected] = useState<CareCardField[]>(DEFAULT_CARE_CARD_FIELDS);
   const [expiry, setExpiry] = useState<CareCardExpiry>('24h');
   const [card, setCard] = useState<CareCard | null>(null);
-  const [busy, setBusy] = useState<'create' | 'share' | 'revoke' | null>(null);
+  const [busy, setBusy] = useState<'create' | 'share' | 'revoke' | 'export' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [qrSvg, setQrSvg] = useState<string | null>(null);
 
   const loadPet = async () => {
     setLoadError(false);
@@ -63,6 +67,20 @@ const PetCareCardScreen: React.FC<Props> = ({ petId, petName, onBack }) => {
   useEffect(() => {
     loadPet();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [petId]);
+
+  useEffect(() => {
+    let mounted = true;
+    renderPetEmergencyQRSvg(petId)
+      .then((svg) => {
+        if (mounted) setQrSvg(svg);
+      })
+      .catch(() => {
+        if (mounted) setError('Could not generate the emergency QR code.');
+      });
+    return () => {
+      mounted = false;
+    };
   }, [petId]);
 
   const toggleField = (field: CareCardField) => {
@@ -102,6 +120,18 @@ const PetCareCardScreen: React.FC<Props> = ({ petId, petName, onBack }) => {
       });
     } catch {
       setError('Could not open the share sheet. Please try again.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleExportQR = async () => {
+    setBusy('export');
+    setError(null);
+    try {
+      await sharePetEmergencyQRImage(petId, petName);
+    } catch {
+      setError('Could not save the QR code. Please try again.');
     } finally {
       setBusy(null);
     }
@@ -161,6 +191,40 @@ const PetCareCardScreen: React.FC<Props> = ({ petId, petName, onBack }) => {
             <Text style={styles.retryText}>Could not load pet details. Tap to retry.</Text>
           </TouchableOpacity>
         )}
+
+        <View style={styles.qrCard}>
+          <Text style={styles.sectionTitle}>Emergency QR code</Text>
+          <Text style={styles.qrHint}>
+            Responders can scan this to open {petName}'s emergency profile. It contains no owner
+            or payment details.
+          </Text>
+          {qrSvg ? (
+            <View
+              style={styles.qrImageWrap}
+              accessible
+              accessibilityRole="image"
+              accessibilityLabel={`${petName} emergency QR code`}
+            >
+              <SvgXml xml={qrSvg} width={180} height={180} />
+            </View>
+          ) : (
+            <ActivityIndicator size="small" color="#4CAF50" />
+          )}
+          <TouchableOpacity
+            style={[styles.primaryBtn, (busy !== null || !qrSvg) && styles.btnDisabled]}
+            onPress={handleExportQR}
+            disabled={busy !== null || !qrSvg}
+            accessibilityRole="button"
+            accessibilityLabel="Save QR code image"
+            accessibilityHint="Opens the share sheet with the QR code as an SVG image"
+          >
+            {busy === 'export' ? (
+              <ActivityIndicator size="small" color="#4CAF50" />
+            ) : (
+              <Text style={styles.primaryBtnText}>Save QR Image</Text>
+            )}
+          </TouchableOpacity>
+        </View>
 
         <Text style={styles.sectionTitle}>Fields to share</Text>
         <View style={styles.chipRow}>
@@ -354,6 +418,16 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     textAlign: 'right',
   },
+  qrCard: {
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 16,
+    alignItems: 'center',
+    elevation: 2,
+  },
+  qrHint: { fontSize: 13, color: '#666', textAlign: 'center', marginBottom: 12 },
+  qrImageWrap: { backgroundColor: '#fff', padding: 8, marginBottom: 8 },
   errorText: { color: '#d32f2f', fontSize: 14, marginBottom: 12, textAlign: 'center' },
   retryBtn: {
     minHeight: 44,

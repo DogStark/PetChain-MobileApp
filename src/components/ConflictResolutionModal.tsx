@@ -9,7 +9,7 @@
  * offlineQueue.getStatus().pendingConflicts on app foreground.
  */
 
-import React, { useCallback } from 'react';
+import React, { useCallback, useState } from 'react';
 import { Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 import offlineQueue, { type ConflictItem, type ConflictResolution } from '../services/offlineQueue';
@@ -36,14 +36,47 @@ interface Props {
 }
 
 const ConflictResolutionModal: React.FC<Props> = ({ conflict, onDismiss }) => {
+  const [manualMode, setManualMode] = useState(false);
+  const [mergedData, setMergedData] = useState<Record<string, unknown>>({});
+
   const handleResolve = useCallback(
     async (resolution: ConflictResolution) => {
       if (!conflict) return;
       await offlineQueue.resolveConflict(conflict.id, resolution);
+      setManualMode(false);
+      setMergedData({});
       onDismiss();
     },
     [conflict, onDismiss],
   );
+
+  const handleStartManual = useCallback(() => {
+    if (!conflict) return;
+    setMergedData({ ...conflict.localData });
+    setManualMode(true);
+  }, [conflict]);
+
+  const handleToggleField = useCallback(
+    (key: string) => {
+      if (!conflict) return;
+      setMergedData((prev) => ({
+        ...prev,
+        [key]:
+          JSON.stringify(prev[key]) === JSON.stringify(conflict.localData[key])
+            ? conflict.serverData[key]
+            : conflict.localData[key],
+      }));
+    },
+    [conflict],
+  );
+
+  const handleConfirmManual = useCallback(async () => {
+    if (!conflict) return;
+    await offlineQueue.resolveConflict(conflict.id, 'manual-merge', mergedData);
+    setManualMode(false);
+    setMergedData({});
+    onDismiss();
+  }, [conflict, mergedData, onDismiss]);
 
   if (!conflict) return null;
 
@@ -89,29 +122,78 @@ const ConflictResolutionModal: React.FC<Props> = ({ conflict, onDismiss }) => {
                 </View>
               </View>
             ))}
+
+            {manualMode &&
+              changedKeys.map((key) => (
+                <TouchableOpacity
+                  key={`merge-${key}`}
+                  style={styles.mergeRow}
+                  onPress={() => handleToggleField(key)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Toggle merged value for ${key}`}
+                >
+                  <Text style={styles.fieldLabel}>{key}</Text>
+                  <Text style={styles.mergeValue} numberOfLines={3}>
+                    {formatValue(mergedData[key])}
+                  </Text>
+                </TouchableOpacity>
+              ))}
           </ScrollView>
 
-          <View style={styles.actions}>
-            <TouchableOpacity
-              style={[styles.button, styles.localButton]}
-              onPress={() => handleResolve('keep-local')}
-              accessibilityRole="button"
-              accessibilityLabel="Keep your change"
-              accessibilityHint="Overwrites the server version with your offline change"
-            >
-              <Text style={styles.buttonText}>Keep my change</Text>
-            </TouchableOpacity>
+          {manualMode ? (
+            <View style={styles.actions}>
+              <TouchableOpacity
+                style={[styles.button, styles.cancelButton]}
+                onPress={() => setManualMode(false)}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel manual merge"
+              >
+                <Text style={styles.buttonText}>Cancel</Text>
+              </TouchableOpacity>
 
-            <TouchableOpacity
-              style={[styles.button, styles.serverButton]}
-              onPress={() => handleResolve('keep-server')}
-              accessibilityRole="button"
-              accessibilityLabel="Keep server version"
-              accessibilityHint="Discards your offline change and keeps the server version"
-            >
-              <Text style={styles.buttonText}>Keep server version</Text>
-            </TouchableOpacity>
-          </View>
+              <TouchableOpacity
+                style={[styles.button, styles.mergeButton]}
+                onPress={handleConfirmManual}
+                accessibilityRole="button"
+                accessibilityLabel="Confirm manual merge"
+                accessibilityHint="Saves the merged version of your change"
+              >
+                <Text style={styles.buttonText}>Save merge</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <View style={styles.actions}>
+              <TouchableOpacity
+                style={[styles.button, styles.localButton]}
+                onPress={() => handleResolve('keep-local')}
+                accessibilityRole="button"
+                accessibilityLabel="Keep your change"
+                accessibilityHint="Overwrites the server version with your offline change"
+              >
+                <Text style={styles.buttonText}>Keep my change</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.button, styles.serverButton]}
+                onPress={() => handleResolve('keep-server')}
+                accessibilityRole="button"
+                accessibilityLabel="Keep server version"
+                accessibilityHint="Discards your offline change and keeps the server version"
+              >
+                <Text style={styles.buttonText}>Keep server version</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.button, styles.mergeButton]}
+                onPress={handleStartManual}
+                accessibilityRole="button"
+                accessibilityLabel="Merge manually"
+                accessibilityHint="Choose each field from your change or the server version"
+              >
+                <Text style={styles.buttonText}>Merge</Text>
+              </TouchableOpacity>
+            </View>
+          )}
         </View>
       </View>
     </Modal>
@@ -184,6 +266,14 @@ const styles = StyleSheet.create({
   },
   localValue: { fontSize: 13, color: '#c62828' },
   serverValue: { fontSize: 13, color: '#2e7d32' },
+  mergeRow: {
+    borderRadius: 6,
+    padding: 8,
+    marginHorizontal: 4,
+    marginBottom: 8,
+    backgroundColor: '#e3f2fd',
+  },
+  mergeValue: { fontSize: 13, color: '#1565c0' },
   actions: {
     flexDirection: 'row',
     gap: 10,
@@ -196,6 +286,8 @@ const styles = StyleSheet.create({
   },
   localButton: { backgroundColor: '#ef5350' },
   serverButton: { backgroundColor: '#43a047' },
+  mergeButton: { backgroundColor: '#1e88e5' },
+  cancelButton: { backgroundColor: '#9e9e9e' },
   buttonText: { color: '#fff', fontWeight: '600', fontSize: 14 },
 });
 
