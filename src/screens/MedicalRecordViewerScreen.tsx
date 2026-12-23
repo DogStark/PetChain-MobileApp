@@ -23,6 +23,7 @@ import {
   type RecordFilters,
 } from '../services/medicalRecordService';
 import sessionMonitoringService from '../services/sessionMonitoringService';
+import { useSecureScreen } from '../utils/secureScreen';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -58,6 +59,7 @@ type AuthGateState = 'checking' | 'authenticated' | 'pin_required' | 'failed';
 // ─── Component ────────────────────────────────────────────────────────────────
 
 const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) => {
+  useSecureScreen();
   const [authState, setAuthState] = useState<AuthGateState>('checking');
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
