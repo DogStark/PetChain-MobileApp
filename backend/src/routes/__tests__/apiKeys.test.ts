@@ -106,6 +106,28 @@ describe('API key management routes', () => {
     expect(revokeRes.body.data.status).toBe('revoked');
   });
 
+  it('accepts a custom overlap period and rejects invalid periods', async () => {
+    const createRes = await request(app)
+      .post('/api-keys')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Overlap test', scopes: ['pets:read'] });
+    const keyId = createRes.body.data.key.id;
+
+    const rotateRes = await request(app)
+      .post(`/api-keys/${keyId}/rotate`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ overlap_ms: 60_000 });
+    expect(rotateRes.status).toBe(200);
+    expect(rotateRes.body.data.key.rotatedFromId).toBe(keyId);
+
+    const invalidRes = await request(app)
+      .post(`/api-keys/${rotateRes.body.data.key.id}/rotate`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ overlapMs: 0 });
+    expect(invalidRes.status).toBe(400);
+    expect(invalidRes.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
   it('integration endpoint accepts valid API key', async () => {
     const createRes = await request(app)
       .post('/api-keys')
