@@ -16,6 +16,13 @@ export interface ReferralStats {
     convertedAt?: string;
     blockReason?: string;
   }>;
+  credits: Array<{
+    id: string;
+    amount: number;
+    status: 'active' | 'redeemed' | 'expired';
+    awardedAt: string;
+    expiresAt: string;
+  }>;
 }
 
 export async function getReferralStats(): Promise<ReferralStats> {

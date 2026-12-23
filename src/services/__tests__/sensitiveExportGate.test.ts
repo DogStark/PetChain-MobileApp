@@ -65,3 +65,36 @@ describe('requireExportReauth', () => {
     });
   });
 });
+
+describe('prepareSharePayload (share-sheet redaction)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { prepareSharePayload } = require('../sensitiveExportGate');
+  const record = {
+    diagnosis: 'healthy',
+    ownerEmail: 'a@b.com',
+    owner: { phone: '555', address: '1 Main St', name: 'Sam' },
+    accessToken: 'abc',
+    nested: [{ Password: 'x', note: 'ok' }],
+  };
+
+  it('strips forbidden keys and owner PII by default, at any depth', () => {
+    expect(prepareSharePayload(record)).toEqual({
+      diagnosis: 'healthy',
+      owner: { name: 'Sam' },
+      nested: [{ note: 'ok' }],
+    });
+  });
+
+  it('includes only the PII fields the user opted in to', () => {
+    const out = prepareSharePayload(record, new Set(['ownerEmail', 'ownerPhone']));
+    expect(out.ownerEmail).toBe('a@b.com');
+    expect(out.owner).toEqual({ phone: '555', name: 'Sam' });
+    expect(out.accessToken).toBeUndefined();
+  });
+
+  it('never includes forbidden keys even when all PII is opted in', () => {
+    const out = prepareSharePayload(record, new Set(['ownerEmail', 'ownerPhone', 'ownerAddress']));
+    expect(JSON.stringify(out)).not.toMatch(/abc|Password/);
+  });
+});
+

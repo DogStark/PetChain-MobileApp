@@ -128,3 +128,35 @@ export async function sendMessage(
   });
   return res.data.data;
 }
+
+export const VET_CREDENTIAL_WARNING_DAYS = 30;
+
+export type VetCredentialStatus =
+  | { state: 'valid' | 'unknown' }
+  | { state: 'expiring'; daysRemaining: number; expiresAt: string }
+  | { state: 'expired'; expiresAt: string };
+
+/** Classifies an ISO expiry date: expired, expiring within 30 days, valid or unknown. */
+export function evaluateVetCredentialExpiry(
+  expiresAt: string | undefined | null,
+  now: Date = new Date(),
+): VetCredentialStatus {
+  if (!expiresAt) return { state: 'unknown' };
+  const expiry = new Date(expiresAt);
+  if (Number.isNaN(expiry.getTime())) return { state: 'unknown' };
+  const msPerDay = 24 * 60 * 60 * 1000;
+  if (expiry.getTime() < now.getTime()) return { state: 'expired', expiresAt };
+  const daysRemaining = Math.ceil((expiry.getTime() - now.getTime()) / msPerDay);
+  return daysRemaining <= VET_CREDENTIAL_WARNING_DAYS
+    ? { state: 'expiring', daysRemaining, expiresAt }
+    : { state: 'valid' };
+}
+
+/** Fetches the authoring vet's credential expiry date and evaluates it. */
+export async function getVetCredentialStatus(vetId: string): Promise<VetCredentialStatus> {
+  const res = await resilientRequest<{ data: { credentialExpiresAt?: string } }>({
+    method: 'GET',
+    url: `/vets/${vetId}/credentials`,
+  });
+  return evaluateVetCredentialExpiry(res.data.data?.credentialExpiresAt);
+}

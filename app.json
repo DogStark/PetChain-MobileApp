@@ -179,6 +179,38 @@
     "extra": {
       "APP_ENV": "development",
       "SENTRY_DSN": "",
+      "notificationChannels": [
+        {
+          "id": "petchain.medication.v1",
+          "name": "Medication Reminders",
+          "description": "Reminders for pet medication schedules",
+          "importance": "high",
+          "sound": "default",
+          "vibrationPattern": [0, 250, 250, 250]
+        },
+        {
+          "id": "petchain.appointment.v1",
+          "name": "Appointments",
+          "description": "Vet appointment reminders and updates",
+          "importance": "high",
+          "sound": "default",
+          "vibrationPattern": [0, 250, 250, 250]
+        },
+        {
+          "id": "petchain.sos.v1",
+          "name": "Emergency SOS",
+          "description": "Critical emergency alerts for your pet",
+          "importance": "max",
+          "sound": "default",
+          "vibrationPattern": [0, 500, 250, 500],
+          "bypassDnd": true
+        }
+      ],
+      "deprecatedNotificationChannels": [
+        "petchain.medication",
+        "petchain.appointment",
+        "petchain.sos"
+      ],
       "diagnostics": {
         "enabled": true,
         "access": "support",
@@ -252,156 +284,6 @@
       },
       "deepLink": {
         "scheme": "petchain",
-        "universalLinkHost": "petchain.app",
-        "routes": [
-          {
-            "path": "/pets/:petId",
-            "params": {
-              "petId": "string"
-            },
-            "requiresAuth": true,
-            "mutating": false
-          },
-          {
-            "path": "/appointments/:appointmentId",
-            "params": {
-              "appointmentId": "string"
-            },
-            "requiresAuth": true,
-            "mutating": false
-          },
-          {
-            "path": "/invite/:token",
-            "params": {
-              "token": "string"
-            },
-            "requiresAuth": false,
-            "mutating": false
-          }
-        ]
-      },
-      "dataSafety": {
-        "dataCollected": [
-          {
-            "type": "Photos",
-            "purposes": [
-              "AppFunctionality"
-            ],
-            "shared": false,
-            "optional": true
-          },
-          {
-            "type": "PreciseLocation",
-            "purposes": [
-              "AppFunctionality"
-            ],
-            "shared": false,
-            "optional": true
-          },
-          {
-            "type": "HealthInfo",
-            "purposes": [
-              "AppFunctionality"
-            ],
-            "shared": false,
-            "optional": true
-          },
-          {
-            "type": "EmailAddress",
-            "purposes": [
-              "AppFunctionality"
-            ],
-            "shared": false,
-            "optional": false
-          },
-          {
-            "type": "UserID",
-            "purposes": [
-              "AppFunctionality",
-              "Analytics"
-            ],
-            "shared": false,
-            "optional": false
-          }
-        ],
-        "dataShared": [],
-        "securityPractices": {
-          "dataEncryptedInTransit": true,
-          "dataDeletionRequestSupported": true
-        }
-      },
-      "notificationChannels": {
-        "policyVersion": 1,
-        "channels": [
-          {
-            "id": "petchain.medication.v1",
-            "name": "Medication reminders",
-            "description": "Reminders to give your pet scheduled medication.",
-            "importance": "high",
-            "purpose": "medication",
-            "sensitive": true,
-            "showBadge": true,
-            "enableVibrate": true,
-            "lockscreenVisibility": "private",
-            "sound": "default"
-          },
-          {
-            "id": "petchain.appointment.v1",
-            "name": "Appointment reminders",
-            "description": "Reminders for upcoming vet appointments.",
-            "importance": "default",
-            "purpose": "appointment",
-            "sensitive": true,
-            "showBadge": true,
-            "enableVibrate": true,
-            "lockscreenVisibility": "private",
-            "sound": "default"
-          },
-          {
-            "id": "petchain.sos.v1",
-            "name": "Emergency (SOS) alerts",
-            "description": "Critical emergency alerts for your pet.",
-            "importance": "max",
-            "purpose": "sos",
-            "sensitive": true,
-            "showBadge": true,
-            "enableVibrate": true,
-            "lockscreenVisibility": "private",
-            "sound": "default"
-          }
-        ],
-        "reminderChannelMap": {
-          "medication": "petchain.medication.v1",
-          "appointment": "petchain.appointment.v1",
-          "sos": "petchain.sos.v1"
-        },
-        "deprecatedChannels": [
-          {
-            "id": "petchain.medication",
-            "replacedBy": "petchain.medication.v1",
-            "retire": true,
-            "reuse": false
-          },
-          {
-            "id": "petchain.appointment",
-            "replacedBy": "petchain.appointment.v1",
-            "retire": true,
-            "reuse": false
-          },
-          {
-            "id": "petchain.sos",
-            "replacedBy": "petchain.sos.v1",
-            "retire": true,
-            "reuse": false
-          }
-        ],
-        "disabledState": {
-          "detect": true,
-          "explain": true,
-          "promptFrequency": "once-per-channel",
-          "deepLinkToSettings": true
-        }
-      }
-    }
-  }
-}
+        "universalLinkHost": "petch
+
+/* … truncated 4177 chars — edit only what you need near the top … */

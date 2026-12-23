@@ -1,5 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 
+import logger from '../utils/logger';
+
 /**
  * Minimum API version the backend will accept.
  * Requests with X-API-Version below this are rejected with 410 Gone.
@@ -13,8 +15,14 @@ export type ApiVersion = (typeof SUPPORTED_VERSIONS)[number];
 /** Version used when the client does not send Accept-Version. */
 export const DEFAULT_VERSION: ApiVersion = '2';
 
-/** Sunset date advertised for deprecated (v1) endpoints. */
-export const SUNSET_DATE = 'Mon, 01 Dec 2026 00:00:00 GMT';
+/** Sunset date advertised for deprecated (v1) endpoints (v2 launch + 6 months). */
+export const SUNSET_DATE = 'Tue, 01 Dec 2026 00:00:00 GMT';
+
+/** Optional request header carrying the calling app's version, used for v1 telemetry. */
+export const CLIENT_VERSION_HEADER = 'X-Client-Version';
+
+/** Analytics event name emitted for every request served by a deprecated route. */
+export const V1_REQUEST_EVENT = 'api_v1_request';
 
 /** Header carrying the negotiated API version on every response. */
 export const VERSION_HEADER = 'X-API-Version';
@@ -65,10 +73,11 @@ export function apiVersionNegotiation(req: Request, res: Response, next: NextFun
  *
  * Sets `X-API-Deprecated: true` plus `X-Sunset-Date` (and the RFC 8594
  * `Deprecation` / `Sunset` / `Link` headers) on responses served by a
- * deprecated route. Mount it on the deprecated router only.
+ * deprecated route, and emits a `api_v1_request` analytics event tagged with
+ * the endpoint and the client version. Mount it on the deprecated router only.
  */
 export function markDeprecated(sunsetDate: string = SUNSET_DATE) {
-  return function deprecationNotice(_req: Request, res: Response, next: NextFunction): void {
+  return function deprecationNotice(req: Request, res: Response, next: NextFunction): void {
     res.setHeader('X-API-Deprecated', 'true');
     res.setHeader('X-Sunset-Date', sunsetDate);
     res.setHeader('Deprecation', 'true');
@@ -77,6 +86,16 @@ export function markDeprecated(sunsetDate: string = SUNSET_DATE) {
       'Link',
       '</api/v2>; rel="successor-version", </api/docs/migration-v1-to-v2.md>; rel="deprecation"',
     );
+
+    const rawClientVersion = req.headers[CLIENT_VERSION_HEADER.toLowerCase()];
+    logger.info(V1_REQUEST_EVENT, {
+      event: V1_REQUEST_EVENT,
+      endpoint: `${req.method} ${req.baseUrl}${req.path}`,
+      clientVersion:
+        typeof rawClientVersion === 'string' && rawClientVersion.trim()
+          ? rawClientVersion.trim().slice(0, 64)
+          : 'unknown',
+    });
     next();
   };
 }

@@ -1,17 +1,18 @@
 import crypto from 'crypto';
-import { Writable } from 'stream';
 
 import archiver from 'archiver';
 import PDFDocument from 'pdfkit';
 
 import { store } from '../server/store';
+import { enqueue, getTokens } from './pushService';
 
 export interface UserDataExport {
   user: unknown;
   pets: unknown[];
-  medicalRecords: unknown[];
+  records: unknown[];
   appointments: unknown[];
   medications: unknown[];
+  notifications: unknown[];
   payments: unknown[];
   familySharing: unknown[];
   exportedAt: string;
@@ -36,7 +37,7 @@ const exportArchives = new Map<string, Buffer>();
 
 const EXPORT_SIGNING_SECRET =
   process.env.EXPORT_SIGNING_SECRET ?? process.env.JWT_SECRET ?? 'petchain-dev-export-secret';
-const EXPORT_TTL_MS = 48 * 60 * 60 * 1000; // 48 hours
+const EXPORT_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const LARGE_EXPORT_THRESHOLD = 100; // total related rows above which export is async
 
 function signExportToken(requestId: string, expiresAt: string): string {
@@ -80,9 +81,10 @@ export function countExportRows(userId: string): number {
   const data = exportUserData(userId);
   return (
     data.pets.length +
-    data.medicalRecords.length +
+    data.records.length +
     data.appointments.length +
     data.medications.length +
+    data.notifications.length +
     data.payments.length +
     data.familySharing.length
   );
@@ -95,32 +97,66 @@ export function isLargeExport(userId: string): boolean {
   return countExportRows(userId) > LARGE_EXPORT_THRESHOLD;
 }
 
+const SENSITIVE_KEY_PATTERN =
+  /(private.?key|seed|mnemonic|secret|jwt|token|refresh.?token|access.?token|card.?number|cvv|cvc|pan|payment.?card|card.?details|password|passwordHash)/i;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Removes secret/sensitive fields from an export payload.
+ * This is intentionally defensive to satisfy GDPR export redaction requirements.
+ */
+export function redactSensitiveFields<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSensitiveFields(item)) as T;
+  }
+
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (SENSITIVE_KEY_PATTERN.test(key)) {
+        continue;
+      }
+      out[key] = redactSensitiveFields(entry);
+    }
+    return out as T;
+  }
+
+  return value;
+}
+
 export function exportUserData(userId: string): UserDataExport {
   const user = store.users.get(userId);
   const pets = [...store.pets.values()].filter((p) => p.ownerId === userId);
   const petIds = new Set(pets.map((p) => p.id));
 
-  const medicalRecords = [...store.medicalRecords.values()].filter((r) => petIds.has(r.petId));
+  const records = [...store.medicalRecords.values()].filter((r) => petIds.has(r.petId));
   const appointments = [...store.appointments.values()].filter((a) => petIds.has(a.petId));
   const medications = [...store.medications.values()].filter((m) => petIds.has(m.petId));
   const payments = [...store.payments.values()].filter((p) => p.userId === userId);
   const familySharing = [...store.familySharing.values()].filter(
     (f) => f.ownerId === userId || f.sharedWithUserId === userId,
   );
+  const notifications = [...(store.notifications?.values?.() ?? [])].filter(
+    (n: any) => n.userId === userId || (n.petId && petIds.has(n.petId)),
+  );
 
-  // Strip sensitive fields from user
+  // Strip sensitive fields from user and all nested export data.
   const { passwordHash: _pw, ...safeUser } = (user ?? {}) as Record<string, unknown>;
 
-  return {
+  return redactSensitiveFields({
     user: safeUser,
     pets,
-    medicalRecords,
+    records,
     appointments,
     medications,
+    notifications,
     payments,
     familySharing,
     exportedAt: new Date().toISOString(),
-  };
+  });
 }
 
 /**
@@ -194,6 +230,26 @@ async function processDataExport(requestId: string, userEmail: string): Promise<
 
     // Send email notification (in production, use SendGrid, SES, etc.)
     await sendExportEmail(userEmail, downloadUrl, expiresAt);
+
+    // Notify user in-app/push when export is ready (GDPR export delivery).
+    try {
+      const tokens = await getTokens(request.userId);
+      await Promise.all(
+        tokens.map((token) =>
+          enqueue({
+            jobId: `export-ready-${requestId}-${token}`,
+            userId: request.userId,
+            token,
+            title: 'Your data export is ready',
+            body: 'Your PetChain data export is ready to download. The link expires in 24 hours.',
+            data: { type: 'data_export_ready', requestId, downloadUrl, expiresAt },
+            topic: 'health_alerts',
+          }),
+        ),
+      );
+    } catch (err) {
+      console.warn('[GDPR Export] Failed to send push notification', err);
+    }
   } catch (error) {
     request.status = 'failed';
     request.error = error instanceof Error ? error.message : 'Unknown error';
@@ -222,7 +278,7 @@ async function generatePetPDF(
     doc.moveDown();
 
     const petRecords = (
-      data.medicalRecords as Array<{ petId: string; type: string; notes?: string }>
+      data.records as Array<{ petId: string; type: string; notes?: string }>
     ).filter((r) => r.petId === pet.id);
     doc.fontSize(14).text('Medical Records', { underline: true });
     doc.fontSize(10);
@@ -249,7 +305,12 @@ async function createZipArchive(
     archive.on('end', () => resolve(Buffer.concat(chunks)));
     archive.on('error', reject);
 
-    // Add JSON data
+    // Add JSON data (machine-readable GDPR export files)
+    archive.append(JSON.stringify(data.pets, null, 2), { name: 'pets.json' });
+    archive.append(JSON.stringify(data.records, null, 2), { name: 'records.json' });
+    archive.append(JSON.stringify(data.appointments, null, 2), { name: 'appointments.json' });
+    archive.append(JSON.stringify(data.medications, null, 2), { name: 'medications.json' });
+    archive.append(JSON.stringify(data.notifications, null, 2), { name: 'notifications.json' });
     archive.append(JSON.stringify(data, null, 2), { name: 'data.json' });
 
     // Add PDF summaries

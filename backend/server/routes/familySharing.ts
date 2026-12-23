@@ -7,9 +7,10 @@ import express from 'express';
 
 import type { AuditableRequest } from '../../middleware/auditLog';
 import { authenticateJWT, type AuthenticatedRequest } from '../../middleware/auth';
-import { FamilyMemberRole } from '../../models/FamilySharing';
+import { FamilyMemberRole, PetAccessLevel } from '../../models/FamilySharing';
 import { UserRole } from '../../models/UserRole';
 import familySharingService from '../../services/familySharingService';
+import { userRepository } from '../../src/repositories/userRepository';
 import { ok, sendError } from '../response';
 
 const router = express.Router();
@@ -564,6 +565,67 @@ router.post('/pets/:petId/transfer-ownership', (req: AuthenticatedRequest, res) 
   });
 
   return res.status(201).json(ok(transfer, 'Pet ownership transferred'));
+});
+
+// ─── Foster Handover ───────────────────────────────────────────────────────────
+
+const FOSTER_CHECKLIST_KEYS = [
+  'medicalRecords',
+  'medications',
+  'vaccinationStatus',
+  'feedingSchedule',
+] as const;
+
+/**
+ * POST /pets/:petId/foster-handover
+ * Hands a pet from the current foster carer to a new carer: shares access with
+ * the new carer, records an ownership transfer, then archives the caller's access.
+ */
+router.post('/pets/:petId/foster-handover', async (req: AuthenticatedRequest, res) => {
+  const { petId } = req.params;
+  const carerEmail =
+    typeof req.body?.carerEmail === 'string' ? req.body.carerEmail.trim().toLowerCase() : '';
+  if (!carerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(carerEmail)) {
+    return sendError(res, 400, 'VALIDATION_ERROR', 'A valid carer email is required');
+  }
+
+  const checklist = req.body?.checklist;
+  if (!FOSTER_CHECKLIST_KEYS.every((key) => checklist?.[key] === true)) {
+    return sendError(res, 400, 'VALIDATION_ERROR', 'Every handover checklist item must be confirmed');
+  }
+
+  if (!(await familySharingService.canManagePetAccess(petId, req.user!.id))) {
+    return sendError(res, 403, 'FORBIDDEN', 'You do not have permission to hand over this pet');
+  }
+
+  const carer = await userRepository.findByEmail(carerEmail);
+  if (!carer) return sendError(res, 404, 'USER_NOT_FOUND', 'No user found with that email');
+  if (carer.id === req.user!.id) {
+    return sendError(res, 400, 'VALIDATION_ERROR', 'You cannot hand a pet over to yourself');
+  }
+
+  familySharingService.grantPetAccess(petId, req.user!.id, {
+    userId: carer.id,
+    permissionLevel: PetAccessLevel.CAREGIVER,
+  });
+  const transfer = familySharingService.transferPetOwnership(petId, carer.id, req.user!.id, {
+    toUserId: carer.id,
+    reason: 'Foster handover',
+  });
+  familySharingService.revokePetAccess(petId, req.user!.id, req.user!.id);
+
+  (req as AuditableRequest).audit?.('pet_ownership.foster_handover', 'pet_ownership', transfer.id, {
+    petId,
+    toUserId: carer.id,
+    checklist,
+  });
+
+  return res.status(201).json(
+    ok(
+      { petId, carerUserId: carer.id, transferId: transfer.id, handedOverAt: transfer.createdAt },
+      'Foster handover completed',
+    ),
+  );
 });
 
 /**

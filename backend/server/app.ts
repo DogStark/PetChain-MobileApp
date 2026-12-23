@@ -10,6 +10,7 @@ import { createRedisSessionMiddleware } from '../middleware/redisSession';
 import { requestLogger } from '../middleware/requestLogger';
 import { sanitizeInputs } from '../middleware/sanitize';
 import { applySecurityHeaders } from '../middleware/securityHeaders';
+import { createV1Router, createV2Router } from '../src/routes';
 import logger from '../utils/logger';
 import analyticsRouter from './routes/analytics';
 import appRouter from './routes/app';
@@ -45,10 +46,10 @@ import vaccinationsRouter from './routes/vaccinations';
 import vetsRouter from './routes/vets';
 import vitalsRouter from './routes/vitals';
 import webhooksRouter from './routes/webhooks';
-import { getPoolStats } from '../config/database';
+import { getPoolStats, startPoolStatsLogger } from '../config/database';
 import { checkHealth } from './health';
 import { attachAudit } from '../middleware/auditLog';
-import { authRateLimiter, dataRateLimiter, publicRateLimiter } from '../middleware/rateLimiter';
+import { authRateLimiter, dataRateLimiter, tieredRateLimiter } from '../middleware/rateLimiter';
 import activityRouter from '../src/routes/activity';
 import adminRouter from '../src/routes/admin';
 import anchorRouter from '../src/routes/anchor';
@@ -114,17 +115,8 @@ export function createApp(): Express {
 
   const api = express.Router();
 
-  // Rate limiting — public: 30 req/min per IP; authenticated routes use authRateLimiter
-  api.use(publicRateLimiter);
-
-  // Authenticated routes get a higher limit (300 req/min per user)
-  // Applied after authenticateJWT so req.user is available for key generation
-  api.use((req, res, next) => {
-    if ((req as import('../middleware/auth').AuthenticatedRequest).user) {
-      return authRateLimiter(req, res, next);
-    }
-    next();
-  });
+  // Rate limiting — tiered per API key (2000/min), user (500/min premium, 100/min free), or IP (100/min)
+  api.use(tieredRateLimiter);
 
   // --- Cache metrics (unauthenticated) ----------------------------------------
   api.get('/cache/metrics', (_req, res) => {
@@ -213,6 +205,10 @@ export function createApp(): Express {
   api.use('/reminders', remindersRouter);
   api.use('/webhooks', dataRateLimiter, webhooksRouter);
 
+  // Versioned routers (#1445). Mounted ahead of the unversioned `/api` router so
+  // /api/v1/* carries deprecation headers and telemetry; /api/v2/* is the successor.
+  app.use('/api/v1', createV1Router());
+  app.use('/api/v2', createV2Router());
   app.use('/api', api);
 
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
@@ -231,6 +227,10 @@ export function createApp(): Express {
   getCacheService()
     ?.warmCache()
     .catch((err: any) => console.error('[app] warmCache failed:', err.message));
+
+  if (process.env.NODE_ENV !== 'test') {
+    startPoolStatsLogger(60_000);
+  }
 
   return app;
 }

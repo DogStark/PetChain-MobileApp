@@ -20,6 +20,7 @@ import {
   getPreviousMonth,
   isSameDay,
 } from '../utils/routineStreak';
+import { directionalValue } from '../utils/rtl';
 
 export type RoutineStreakCalendarProps = {
   /** Days of routine data keyed by ISO date (YYYY-MM-DD). Missing keys are "unknown". */
@@ -201,7 +202,7 @@ export default function RoutineStreakCalendar({
           ]}
           hitSlop={8}
         >
-          <Text style={styles.navButtonText}>{'‹'}</Text>
+          <Text style={styles.navButtonText}>{directionalValue('‹', '›')}</Text>
         </Pressable>
 
         <Text
@@ -223,7 +224,7 @@ export default function RoutineStreakCalendar({
           ]}
           hitSlop={8}
         >
-          <Text style={styles.navButtonText}>{'›'}</Text>
+          <Text style={styles.navButtonText}>{directionalValue('›', '‹')}</Text>
         </Pressable>
       </View>
 

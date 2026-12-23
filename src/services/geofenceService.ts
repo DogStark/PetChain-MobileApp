@@ -314,3 +314,109 @@ const geofenceService = {
 };
 
 export default geofenceService;
+
+// ─── Per-pet geofence zones (Issue #1294) ───────────────────────────────────
+
+import { Alert } from 'react-native';
+import * as Location from 'expo-location';
+
+export type GeofenceChannel = 'sos' | 'appointment' | 'general';
+
+export interface GeofenceChannelSettings {
+  sos: boolean;
+  appointment: boolean;
+  general: boolean;
+}
+
+export interface GeofenceZone {
+  id: string;
+  petId: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  radiusM: number;
+  notifyOnEnter: GeofenceChannelSettings;
+  notifyOnExit: GeofenceChannelSettings;
+  createdAt: string;
+}
+
+export interface GeofenceEvent {
+  id: string;
+  petId: string;
+  zoneId: string;
+  zoneName: string;
+  action: 'enter' | 'exit';
+  timestamp: string;
+  channelsNotified: GeofenceChannel[];
+}
+
+const ZONES_KEY = '@geofence_zones_v1';
+const EVENTS_KEY = '@geofence_zone_events_v1';
+
+export async function getGeofenceZones(petId: string): Promise<GeofenceZone[]> {
+  const raw = await getItem(ZONES_KEY);
+  const all = raw ? (JSON.parse(raw) as GeofenceZone[]) : [];
+  return all.filter((z) => z.petId === petId);
+}
+
+export async function saveGeofenceZone(zone: GeofenceZone): Promise<void> {
+  const raw = await getItem(ZONES_KEY);
+  const all = raw ? (JSON.parse(raw) as GeofenceZone[]) : [];
+  const idx = all.findIndex((z) => z.id === zone.id);
+  if (idx >= 0) all[idx] = zone;
+  else all.push(zone);
+  await setItem(ZONES_KEY, JSON.stringify(all));
+}
+
+export async function deleteGeofenceZone(zoneId: string): Promise<void> {
+  const raw = await getItem(ZONES_KEY);
+  const all = raw ? (JSON.parse(raw) as GeofenceZone[]) : [];
+  await setItem(ZONES_KEY, JSON.stringify(all.filter((z) => z.id !== zoneId)));
+}
+
+export async function getGeofenceEvents(petId?: string): Promise<GeofenceEvent[]> {
+  const raw = await getItem(EVENTS_KEY);
+  const all = raw ? (JSON.parse(raw) as GeofenceEvent[]) : [];
+  return petId ? all.filter((e) => e.petId === petId) : all;
+}
+
+export async function logGeofenceEvent(event: Omit<GeofenceEvent, 'id' | 'timestamp'>): Promise<GeofenceEvent> {
+  const raw = await getItem(EVENTS_KEY);
+  const all = raw ? (JSON.parse(raw) as GeofenceEvent[]) : [];
+  const entry: GeofenceEvent = {
+    ...event,
+    id: `gfe_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    timestamp: new Date().toISOString(),
+  };
+  all.unshift(entry);
+  await setItem(EVENTS_KEY, JSON.stringify(all.slice(0, 500)));
+  return entry;
+}
+
+export async function requestBackgroundLocationWithRationale(): Promise<boolean> {
+  const foreground = await Location.getForegroundPermissionsAsync();
+  if (!foreground.granted) {
+    const fg = await Location.requestForegroundPermissionsAsync();
+    if (!fg.granted) return false;
+  }
+
+  const bg = await Location.getBackgroundPermissionsAsync();
+  if (bg.granted) return true;
+
+  return await new Promise<boolean>((resolve) => {
+    Alert.alert(
+      'Allow background location',
+      'PetChain uses background location to detect when your pet enters or leaves safe zones (home, vet, park) and send the alerts you choose. Your location is used only for geofence alerts.',
+      [
+        { text: 'Not now', style: 'cancel', onPress: () => resolve(false) },
+        {
+          text: 'Continue',
+          onPress: async () => {
+            const res = await Location.requestBackgroundPermissionsAsync();
+            resolve(res.granted);
+          },
+        },
+      ],
+    );
+  });
+}

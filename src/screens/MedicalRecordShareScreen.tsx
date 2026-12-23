@@ -15,6 +15,7 @@ import {
   nativeShare,
   shareRecordWithVet,
 } from '../services/medicalRecordSharingService';
+import { OPT_IN_PII_FIELDS, type OptInPiiField } from '../services/shareSheetRedaction';
 
 interface Props {
   petId: string;
@@ -28,6 +29,14 @@ const MedicalRecordShareScreen: React.FC<Props> = ({ petId, recordId, onBack }) 
   const [loading, setLoading] = useState<LoadingAction>(null);
   const [vetId, setVetId] = useState('');
   const [generatedLink, setGeneratedLink] = useState<string | null>(null);
+  const [includePii, setIncludePii] = useState<ReadonlySet<OptInPiiField>>(new Set());
+  const togglePii = (key: OptInPiiField) =>
+    setIncludePii((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
 
   const handleGenerateLink = async () => {
     setLoading('link');
@@ -87,6 +96,27 @@ const MedicalRecordShareScreen: React.FC<Props> = ({ petId, recordId, onBack }) 
       </View>
 
       <View style={styles.content}>
+        {/* Field checklist: owner PII is withheld unless opted in */}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>🛡️ Fields to include</Text>
+          <Text style={styles.cardDesc}>
+            Owner contact details are withheld unless you tick them. Credentials are never shared.
+          </Text>
+          {OPT_IN_PII_FIELDS.map(({ key, label }) => (
+            <TouchableOpacity
+              key={key}
+              onPress={() => togglePii(key)}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: includePii.has(key) }}
+              accessibilityLabel={`Include ${label}`}
+            >
+              <Text style={styles.cardDesc}>
+                {includePii.has(key) ? '☑' : '☐'} {label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
         {/* Secure Link */}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>🔗 Shareable Link</Text>

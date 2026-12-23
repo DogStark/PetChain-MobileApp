@@ -54,6 +54,14 @@ export class EncryptionService {
     return JSON.parse(decrypted) as T;
   }
 
+  /** Computes the HMAC tag for a payload so callers can verify it before decrypting. */
+  async computeTag(payload: Pick<EncryptedPayload, 'iv' | 'ciphertext' | 'keyVersion'>): Promise<string> {
+    const parsedKey = CryptoJS.enc.Hex.parse(await this.getKey(payload.keyVersion));
+    return CryptoJS.HmacSHA256(`${payload.iv}:${payload.ciphertext}`, parsedKey).toString(
+      CryptoJS.enc.Hex,
+    );
+  }
+
   async rotateKey(
     secret: string,
     encryptedRecords: EncryptedPayload[],

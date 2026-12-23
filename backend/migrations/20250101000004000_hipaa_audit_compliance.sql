@@ -48,6 +48,18 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_resource_date
   ON audit_logs(resource_type, resource_id, created_at DESC);
 
 
+-- Retention/archival tracking columns for HIPAA audit log lifecycle
+-- archived_at marks rows that have been exported to cold storage
+-- archived_file references the compressed archive containing the row
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS archived_file TEXT;
+
+-- Index to efficiently find rows eligible for archival/purge
+CREATE INDEX IF NOT EXISTS idx_audit_logs_archived_at ON audit_logs(archived_at);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at_unarchived
+  ON audit_logs(created_at)
+  WHERE archived_at IS NULL;
+
 -- Create audit logs view for easier querying of access events
 CREATE OR REPLACE VIEW audit_logs_medical_record_access AS
 SELECT 

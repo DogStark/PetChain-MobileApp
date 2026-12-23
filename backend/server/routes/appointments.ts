@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion */
 import express from 'express';
 
+import { getRedisClient, isRedisReady, REDIS_KEY_PREFIX } from '../../config/redis';
 import { logAuditTrail } from '../../middleware/auditLogger';
 import { authenticateJWT, type AuthenticatedRequest } from '../../middleware/auth';
 import { AppointmentStatus, AppointmentType } from '../../models/Appointment';
@@ -10,6 +11,53 @@ import { ok, sendError } from '../response';
 import { store, type StoredAppointment } from '../store';
 
 const router = express.Router();
+
+const IDEMPOTENCY_TTL_SECONDS = 60 * 60 * 24; // 24h
+const inMemoryIdempotency = new Map<string, { response: unknown; expiresAt: number }>();
+
+function getIdempotencyKey(req: express.Request): string | null {
+  const raw = req.header('Idempotency-Key') ?? req.header('idempotency-key');
+  if (!raw) return null;
+  const key = raw.trim();
+  return key.length > 0 ? key : null;
+}
+
+async function getCachedAppointmentResponse(key: string): Promise<any | null> {
+  const now = Date.now();
+  const local = inMemoryIdempotency.get(key);
+  if (local && local.expiresAt > now) return local.response;
+  if (local) inMemoryIdempotency.delete(key);
+
+  try {
+    const redis = getRedisClient();
+    if (!isRedisReady()) return null;
+    const cached = await redis.get(`${REDIS_KEY_PREFIX}idempotency:appointments:${key}`);
+    return cached ? JSON.parse(cached) : null;
+  } catch (err) {
+    logger.warn('appointment_idempotency_read_failed', { error: (err as Error).message });
+    return null;
+  }
+}
+
+async function storeAppointmentResponse(key: string, response: unknown): Promise<void> {
+  inMemoryIdempotency.set(key, {
+    response,
+    expiresAt: Date.now() + IDEMPOTENCY_TTL_SECONDS * 1000,
+  });
+  try {
+    const redis = getRedisClient();
+    if (!isRedisReady()) return;
+    await redis.set(
+      `${REDIS_KEY_PREFIX}idempotency:appointments:${key}`,
+      JSON.stringify(response),
+      'EX',
+      IDEMPOTENCY_TTL_SECONDS,
+      'NX',
+    );
+  } catch (err) {
+    logger.warn('appointment_idempotency_write_failed', { error: (err as Error).message });
+  }
+}
 
 // ─── Per-vet booking lock (prevents double-booking under concurrent requests) ──
 const vetLocks = new Map<string, Promise<void>>();
@@ -156,6 +204,15 @@ router.get('/:id', (req: AuthenticatedRequest, res) => {
 
 router.post('/', async (req: AuthenticatedRequest, res) => {
   const body = req.body as Partial<StoredAppointment>;
+  const idempotencyKey = getIdempotencyKey(req);
+
+  if (idempotencyKey) {
+    const cached = await getCachedAppointmentResponse(idempotencyKey);
+    if (cached) {
+      logger.info('appointment_create_idempotent_replay', { idempotencyKey });
+      return res.status(200).json(cached);
+    }
+  }
 
   if (!body.petId?.trim() || !body.vetId?.trim() || !body.date?.trim() || !body.time?.trim()) {
     return sendError(res, 400, 'VALIDATION_ERROR', 'petId, vetId, date, and time are required');
@@ -230,7 +287,11 @@ router.post('/', async (req: AuthenticatedRequest, res) => {
       vetId: row.vetId,
       petId: row.petId,
     });
-    return res.status(201).json(toResponse(row));
+    const responseBody = toResponse(row);
+    if (idempotencyKey) {
+      await storeAppointmentResponse(idempotencyKey, responseBody);
+    }
+    return res.status(201).json(responseBody);
   } catch (err) {
     logger.error('appointment_create_error', { error: (err as Error).message });
     return sendError(res, 500, 'INTERNAL_ERROR', 'Failed to create appointment');
@@ -597,5 +658,89 @@ function minGapBetweenRanges(start1: Date, end1: Date, start2: Date, end2: Date)
   if (end2 <= start1) return Math.max(0, start1.getTime() - end2.getTime());
   return 0; // Ranges overlap
 }
+
+// ─── Care plan tasks (#1289) ─────────────────────────────────────────────────
+
+interface CarePlanTask {
+  id: string;
+  appointmentId: string;
+  petId?: string;
+  description: string;
+  dueDate?: string;
+  assignedCaregiver?: string;
+  reminderAt?: string;
+  completedAt?: string | null;
+  archivedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const carePlanTasks = new Map<string, CarePlanTask>();
+
+router.post('/:id/care-plan-tasks', (req: AuthenticatedRequest, res) => {
+  const appt = store.appointments.get(req.params.id);
+  if (!appt) return sendError(res, 404, 'NOT_FOUND', 'Appointment not found');
+
+  const body = req.body as Partial<CarePlanTask>;
+  if (!body.description?.trim()) {
+    return sendError(res, 400, 'VALIDATION_ERROR', 'description is required');
+  }
+
+  const now = new Date().toISOString();
+  const task: CarePlanTask = {
+    id: store.newId(),
+    appointmentId: appt.id,
+    petId: appt.petId,
+    description: body.description.trim(),
+    dueDate: body.dueDate,
+    assignedCaregiver: body.assignedCaregiver?.trim(),
+    reminderAt: body.reminderAt,
+    completedAt: null,
+    archivedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  carePlanTasks.set(task.id, task);
+
+  // Mark appointment as having a care plan (extends appointment data model).
+  (appt as any).carePlanCompletedAt = (appt as any).carePlanCompletedAt || now;
+  store.appointments.set(appt.id, appt);
+
+  return res.status(201).json({ success: true, data: task, timestamp: now });
+});
+
+router.get('/:id/care-plan-tasks', (req: AuthenticatedRequest, res) => {
+  const appt = store.appointments.get(req.params.id);
+  if (!appt) return sendError(res, 404, 'NOT_FOUND', 'Appointment not found');
+  const includeArchived = req.query.includeArchived === 'true';
+  const tasks = [...carePlanTasks.values()]
+    .filter((t) => t.appointmentId === appt.id && (includeArchived || !t.archivedAt))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return res.json({ success: true, data: tasks, total: tasks.length, timestamp: new Date().toISOString() });
+});
+
+router.patch('/:id/care-plan-tasks/:taskId', (req: AuthenticatedRequest, res) => {
+  const task = carePlanTasks.get(req.params.taskId);
+  if (!task || task.appointmentId !== req.params.id) {
+    return sendError(res, 404, 'NOT_FOUND', 'Care plan task not found');
+  }
+  const body = req.body as Partial<CarePlanTask>;
+  const now = new Date().toISOString();
+  const next: CarePlanTask = {
+    ...task,
+    ...(body.description !== undefined ? { description: String(body.description) } : {}),
+    ...(body.dueDate !== undefined ? { dueDate: body.dueDate } : {}),
+    ...(body.assignedCaregiver !== undefined ? { assignedCaregiver: body.assignedCaregiver } : {}),
+    ...(body.reminderAt !== undefined ? { reminderAt: body.reminderAt } : {}),
+    ...(body.completedAt !== undefined ? { completedAt: body.completedAt } : {}),
+    ...(body.archivedAt !== undefined ? { archivedAt: body.archivedAt } : {}),
+    updatedAt: now,
+  };
+  if (next.completedAt && !next.archivedAt && body.archiveOnComplete) {
+    next.archivedAt = now;
+  }
+  carePlanTasks.set(task.id, next);
+  return res.json({ success: true, data: next, timestamp: now });
+});
 
 export default router;
