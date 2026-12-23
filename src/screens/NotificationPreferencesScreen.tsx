@@ -14,6 +14,8 @@ import {
 } from 'react-native';
 
 import PermissionRationaleModal from '../components/PermissionRationaleModal';
+import { CURRENT_NOTIFICATION_CHANNELS } from '../notifications/channelRegistry';
+import { migrateNotificationChannels } from '../notifications/channelMigration';
 import {
   getPreferences,
   savePreferences,
@@ -86,6 +88,9 @@ const NotificationPreferencesScreen: React.FC<Props> = ({
 
   useEffect(() => {
     void (async () => {
+      // Enforce channel retirement/migration policy on upgrade (Android no-ops elsewhere).
+      await migrateNotificationChannels().catch(() => {});
+
       const [loaded, petList] = await Promise.all([
         getPreferences(),
         petService.getAllPets().catch(() => [] as Pet[]),
@@ -477,6 +482,23 @@ const styles = StyleSheet.create({
     color: '#222',
     minHeight: 60,
     textAlignVertical: 'top',
+  },
+  hint: { fontSize: 12, color: '#aaa', paddingBottom: 6 },
+  channelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 8,
+  },
+  channelInfo: { flex: 1, paddingRight: 12 },
+  channelDescription: { fontSize: 12, color: '#666', marginTop: 2 },
+  channelVersion: { fontSize: 12, color: '#4CAF50', fontWeight: '600' },
+  urgentNote: { fontSize: 12, color: '#d32f2f', paddingBottom: 10, fontWeight: '500' },
+  successText: {
+    color: '#4CAF50',
+    fontSize: 13,
+    textAlign: 'center',
+    marginTop: 12,
   },
   templateInputError: { borderColor: '#d32f2f' },
   templateError: { color: '#d32f2f', fontSize: 12, marginTop: 6 },

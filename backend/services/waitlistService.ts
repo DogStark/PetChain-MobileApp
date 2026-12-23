@@ -262,6 +262,67 @@ export async function notifyNextInQueue(
 }
 
 /**
+ * When a slot opens due to cancellation, notify waitlisted users in queue order.
+ * The first eligible user gets an active 15-minute claim window; remaining
+ * eligible users are notified that a slot opened and their queue position may advance.
+ */
+export async function notifyWaitlistedUsersForOpenSlot(
+  vetId: string,
+  slotDate: string,
+): Promise<WaitlistEntry[]> {
+  if (!vetId?.trim() || !slotDate?.trim()) return [];
+
+  const entries = await readAll();
+  await expireStaleNotifications(entries);
+
+  const queue = getQueue(entries, vetId);
+  const slotDateObj = new Date(slotDate);
+  const eligible = queue.filter((e) => {
+    const start = new Date(e.preferredDateStart);
+    const end = new Date(e.preferredDateEnd);
+    return slotDateObj >= start && slotDateObj <= end;
+  });
+
+  if (eligible.length === 0) return [];
+
+  const now = new Date();
+  const notified: WaitlistEntry[] = [];
+
+  for (let i = 0; i < eligible.length; i++) {
+    const entry = eligible[i];
+    const isHead = i === 0;
+    if (isHead) {
+      entry.status = WaitlistStatus.NOTIFIED;
+      entry.notifiedAt = now.toISOString();
+      entry.acceptanceDeadline = new Date(now.getTime() + ACCEPTANCE_WINDOW_MS).toISOString();
+      entry.updatedAt = now.toISOString();
+    }
+
+    await sendAlertNotification(
+      '📅 Appointment Slot Available',
+      isHead
+        ? `A slot opened with your vet on ${slotDate}. You have 15 minutes to claim it.`
+        : `A slot opened with your vet on ${slotDate}. You are #${i + 1} in line if it is not claimed.`,
+      {
+        type: 'waitlist',
+        waitlistEntryId: entry.id,
+        vetId,
+        slotDate,
+        queuePosition: i + 1,
+      },
+    );
+    notified.push(entry);
+  }
+
+  await writeAll(entries);
+  return notified;
+}
+
+// Backward-compatible alias used by older call sites/tests.
+export const enqueueWaitlist = joinWaitlist;
+export const dequeueWaitlist = leaveWaitlist;
+
+/**
  * Accept the offered slot.
  *
  * Validates that the acceptance window has not expired, marks the entry as

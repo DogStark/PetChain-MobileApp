@@ -53,6 +53,12 @@ import { getMedications } from '../services/medicationService';
 import { reviewService } from '../services/reviewService';
 import { formatLocalDate, formatLocalTime } from '../utils/dateLocale';
 import { useSecureScreen } from '../utils/secureScreen';
+import {
+  getMyWaitlistEntries,
+  joinWaitlist,
+  leaveWaitlist,
+  type WaitlistEntry,
+} from '../services/waitlistService';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -112,6 +118,8 @@ const AppointmentScreen: React.FC = () => {
   const [form, setForm] = useState(EMPTY_FORM);
   const [rescheduleDate, setRescheduleDate] = useState('');
   const [bookingLoading, setBookingLoading] = useState(false);
+  const [waitlistEntries, setWaitlistEntries] = useState<WaitlistEntry[]>([]);
+  const [waitlistLoading, setWaitlistLoading] = useState(false);
   const [conflictState, setConflictState] = useState<ConflictCheckResponse | null>(null);
   const [archivedIds, setArchivedIds] = useState<Set<string>>(new Set());
   const [showArchived, setShowArchived] = useState(false);
@@ -161,12 +169,23 @@ const AppointmentScreen: React.FC = () => {
 
   const hasData = appointments.length > 0;
 
+  const loadWaitlist = useCallback(async () => {
+    try {
+      setWaitlistLoading(true);
+      const entries = await getMyWaitlistEntries('current-user');
+      setWaitlistEntries(entries);
+    } finally {
+      setWaitlistLoading(false);
+    }
+  }, []);
+
   const load = useCallback(async () => {
     setIsLoading(true);
     try {
       const [appts, meds] = await Promise.all([getAppointments(), getMedications()]);
       setAppointments(appts);
       setMedications(meds);
+      await loadWaitlist();
     } catch (err) {
       // Only surface a toast if we already have cached data on screen — an
       // initial-load failure with no data falls through to the empty state.
@@ -176,13 +195,49 @@ const AppointmentScreen: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
-  }, [hasData, showToast]);
+  }, [hasData, showToast, loadWaitlist]);
 
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
     await load();
     setIsRefreshing(false);
   }, [load]);
+
+  const handleJoinWaitlist = useCallback(async () => {
+    if (!form.petId || !form.date) {
+      Alert.alert('Waitlist', 'Select a pet and preferred date before joining the waitlist.');
+      return;
+    }
+    try {
+      setWaitlistLoading(true);
+      await joinWaitlist({
+        userId: 'current-user',
+        vetId: form.vetName || 'default-clinic',
+        petId: form.petId,
+        preferredDateStart: form.date.slice(0, 10),
+        preferredDateEnd: form.date.slice(0, 10),
+      });
+      await loadWaitlist();
+      showToast('You were added to the waitlist.', { variant: 'success' });
+    } catch {
+      Alert.alert('Waitlist', 'Could not join the waitlist.');
+    } finally {
+      setWaitlistLoading(false);
+    }
+  }, [form.petId, form.date, form.vetName, loadWaitlist, showToast]);
+
+  const handleLeaveWaitlist = useCallback(async (entryId: string) => {
+    try {
+      setWaitlistLoading(true);
+      await leaveWaitlist(entryId);
+      await loadWaitlist();
+      showToast('You left the waitlist.', { variant: 'success' });
+    } catch {
+      Alert.alert('Waitlist', 'Could not leave the waitlist.');
+    } finally {
+      setWaitlistLoading(false);
+    }
+  }, [loadWaitlist, showToast]);
 
   // Pre-fill booking form when navigated from VetMapScreen
   useEffect(() => {
@@ -653,6 +708,41 @@ const AppointmentScreen: React.FC = () => {
         ))}
       </View>
 
+      {/* Waitlist (active positions) */}
+      <View style={styles.waitlistCard}>
+        <View style={styles.waitlistHeader}>
+          <Text style={styles.waitlistTitle}>Clinic waitlist</Text>
+          <TouchableOpacity onPress={() => setBookingVisible(true)} accessibilityRole="button">
+            <Text style={styles.waitlistJoinLink}>Join waitlist</Text>
+          </TouchableOpacity>
+        </View>
+        {waitlistLoading ? (
+          <Text style={styles.waitlistMeta}>Loading waitlist…</Text>
+        ) : waitlistEntries.length === 0 ? (
+          <Text style={styles.waitlistMeta}>No active waitlist positions.</Text>
+        ) : (
+          waitlistEntries.map((entry) => (
+            <View key={entry.id} style={styles.waitlistRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.waitlistRowTitle}>
+                  {entry.vetId || 'Clinic'} · {entry.preferredDateStart}
+                </Text>
+                <Text style={styles.waitlistMeta}>
+                  Status: {entry.status} · Position: {entry.position || 1}
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => void handleLeaveWaitlist(entry.id)}
+                accessibilityRole="button"
+                accessibilityLabel={`Leave waitlist for ${entry.vetId || 'clinic'}`}
+              >
+                <Text style={styles.waitlistLeave}>Leave</Text>
+              </TouchableOpacity>
+            </View>
+          ))
+        )}
+      </View>
+
       {/* List */}
       {displayLoading ? (
         <View style={styles.list}>
@@ -888,19 +978,32 @@ const AppointmentScreen: React.FC = () => {
                   <Text style={styles.primaryBtnText}>Next</Text>
                 </TouchableOpacity>
               ) : (
-                <TouchableOpacity
-                  style={[styles.primaryBtn, isCheckingConflicts && styles.btnDisabled]}
-                  onPress={() => void handleBook()}
-                  disabled={isCheckingConflicts}
-                  accessibilityRole="button"
-                  accessibilityLabel="Confirm booking"
-                >
-                  {isCheckingConflicts ? (
-                    <ActivityIndicator color="#fff" />
-                  ) : (
-                    <Text style={styles.primaryBtnText}>Confirm Booking</Text>
-                  )}
-                </TouchableOpacity>
+                <View style={{ gap: 10 }}>
+                  <TouchableOpacity
+                    style={[styles.primaryBtn, isCheckingConflicts && styles.btnDisabled]}
+                    onPress={() => void handleBook()}
+                    disabled={isCheckingConflicts}
+                    accessibilityRole="button"
+                    accessibilityLabel="Confirm booking"
+                  >
+                    {isCheckingConflicts ? (
+                      <ActivityIndicator color="#fff" />
+                    ) : (
+                      <Text style={styles.primaryBtnText}>Confirm Booking</Text>
+                    )}
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.bookingSecondaryBtn}
+                    onPress={() => void handleJoinWaitlist()}
+                    disabled={waitlistLoading}
+                    accessibilityRole="button"
+                    accessibilityLabel="Join waitlist when no slots are available"
+                  >
+                    <Text style={styles.secondaryBtnText}>
+                      {waitlistLoading ? 'Joining waitlist…' : 'No slots available? Join waitlist'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
               )}
             </View>
           </ScrollView>
@@ -1302,6 +1405,29 @@ const styles = StyleSheet.create({
   list: { padding: 16 },
   showArchivedRow: { paddingVertical: 8, paddingHorizontal: 4 },
   showArchivedText: { fontSize: 13, color: '#374151', fontWeight: '600' },
+  waitlistCard: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+    padding: 12,
+    borderRadius: 10,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+  },
+  waitlistHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  waitlistTitle: { fontSize: 15, fontWeight: '700', color: '#111' },
+  waitlistJoinLink: { color: '#2563eb', fontWeight: '600' },
+  waitlistMeta: { fontSize: 12, color: '#666', marginTop: 4 },
+  waitlistRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#e5e7eb',
+  },
+  waitlistRowTitle: { fontSize: 13, fontWeight: '600', color: '#222' },
+  waitlistLeave: { color: '#dc2626', fontWeight: '600' },
   pastHeader: {
     backgroundColor: '#F3F4F6',
     borderRadius: 8,
