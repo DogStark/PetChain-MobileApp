@@ -22,6 +22,53 @@ const errorFrequency = new Map<string, number>();
 
 const isDev = typeof __DEV__ !== 'undefined' ? __DEV__ : true;
 
+const SENSITIVE_KEY_PATTERN = /(password|passwd|secret|token|authorization|auth|api[-_]?key|credential|cookie|session|private[-_]?key|signature)/i;
+
+function sanitizeParams(params?: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (!params) {
+    return undefined;
+  }
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (SENSITIVE_KEY_PATTERN.test(key)) {
+      sanitized[key] = '[REDACTED]';
+    } else if (value !== null && typeof value === 'object') {
+      sanitized[key] = '[object]';
+    } else {
+      sanitized[key] = value;
+    }
+  }
+  return sanitized;
+}
+
+export function addNavigationBreadcrumb(
+  screenName: string,
+  data?: { petId?: string; userId?: string }
+): void {
+  crashReporting.addBreadcrumb({
+    category: 'navigation',
+    message: screenName,
+    data: {
+      petId: data?.petId,
+      userId: data?.userId,
+    },
+  });
+}
+
+export function addServiceBreadcrumb(
+  endpoint: string,
+  params?: Record<string, unknown>
+): void {
+  crashReporting.addBreadcrumb({
+    category: 'service',
+    message: endpoint,
+    data: {
+      endpoint,
+      params: sanitizeParams(params),
+    },
+  });
+}
+
 export function logError(error: Error, context?: ErrorContext): void {
   const key = error.message;
 
