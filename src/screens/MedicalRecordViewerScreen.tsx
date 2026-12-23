@@ -23,6 +23,7 @@ import {
   type RecordFilters,
 } from '../services/medicalRecordService';
 import sessionMonitoringService from '../services/sessionMonitoringService';
+import { useSecureScreen } from '../utils/secureScreen';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -56,6 +57,8 @@ interface Props {
 // ─── Component ────────────────────────────────────────────────────────────────
 
 const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) => {
+  useSecureScreen();
+  const [authState, setAuthState] = useState<AuthGateState>('checking');
   const reAuth = useReAuthGate('MedicalRecordViewer', {
     promptMessage: 'Authenticate to view medical records',
   });
@@ -238,18 +241,18 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
       <TouchableOpacity style={styles.card} onPress={() => setDetailRecord(item)}>
         <View style={styles.cardRow}>
           <View style={[styles.typeBadge, typeBadgeColor(item.type)]}>
-            <Text style={styles.typeBadgeText}>{item.type}</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.typeBadgeText}>{item.type}</Text>
           </View>
-          <Text style={styles.cardDate}>{new Date(item.date).toLocaleDateString()}</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.cardDate}>{new Date(item.date).toLocaleDateString()}</Text>
         </View>
         {item.notes ? (
-          <Text style={styles.cardNotes} numberOfLines={2}>
+          <Text maxFontSizeMultiplier={2} style={styles.cardNotes} numberOfLines={2}>
             {item.notes}
           </Text>
         ) : null}
-        {item.veterinarian ? <Text style={styles.cardMeta}>Vet: {item.veterinarian}</Text> : null}
+        {item.veterinarian ? <Text maxFontSizeMultiplier={2} style={styles.cardMeta}>Vet: {item.veterinarian}</Text> : null}
         {item.documents?.length ? (
-          <Text style={styles.cardMeta}>
+          <Text maxFontSizeMultiplier={2} style={styles.cardMeta}>
             {item.documents.length} attachment{item.documents.length === 1 ? '' : 's'}
           </Text>
         ) : null}
@@ -270,7 +273,7 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
     if (!hasMore && records.length > 0) {
       return (
         <View style={styles.footerEnd}>
-          <Text style={styles.footerEndText}>All records loaded</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.footerEndText}>All records loaded</Text>
         </View>
       );
     }
@@ -285,7 +288,7 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
       <View style={styles.container}>
         <View style={styles.authGateContainer}>
           <ActivityIndicator size="large" color="#10B981" />
-          <Text style={styles.authGateText}>Verifying authentication…</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.authGateText}>Verifying authentication…</Text>
         </View>
       </View>
     );
@@ -295,15 +298,15 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
     return (
       <View style={styles.container}>
         <View style={styles.authGateContainer}>
-          <Text style={styles.authGateTitle}>Authentication Required</Text>
-          <Text style={styles.authGateDescription}>
+          <Text maxFontSizeMultiplier={2} style={styles.authGateTitle}>Authentication Required</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.authGateDescription}>
             {reAuth.error ?? 'You must authenticate to view medical records.'}
           </Text>
           <TouchableOpacity style={styles.authGateButton} onPress={reAuth.retryBiometric}>
-            <Text style={styles.authGateButtonText}>Try Again</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.authGateButtonText}>Try Again</Text>
           </TouchableOpacity>
           <TouchableOpacity style={styles.authGateCancelButton} onPress={handleAuthCancel}>
-            <Text style={styles.authGateCancelText}>Cancel</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.authGateCancelText}>Cancel</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -314,11 +317,12 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
     return (
       <View style={styles.container}>
         <View style={styles.authGateContainer}>
-          <Text style={styles.authGateTitle}>Enter PIN</Text>
-          <Text style={styles.authGateDescription}>
+          <Text maxFontSizeMultiplier={2} style={styles.authGateTitle}>Enter PIN</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.authGateDescription}>
             Biometric authentication is unavailable. Please enter your PIN to continue.
           </Text>
           <TextInput
+            maxFontSizeMultiplier={2}
             style={styles.pinInput}
             placeholder="Enter your PIN"
             placeholderTextColor="#9CA3AF"
@@ -334,13 +338,13 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
             onSubmitEditing={handlePinSubmit}
           />
           {(pinError || reAuth.error) ? (
-            <Text style={styles.pinErrorText}>{pinError || reAuth.error}</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.pinErrorText}>{pinError || reAuth.error}</Text>
           ) : null}
           <TouchableOpacity style={styles.authGateButton} onPress={handlePinSubmit}>
-            <Text style={styles.authGateButtonText}>Submit PIN</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.authGateButtonText}>Submit PIN</Text>
           </TouchableOpacity>
           <TouchableOpacity style={styles.authGateCancelButton} onPress={handleAuthCancel}>
-            <Text style={styles.authGateCancelText}>Cancel</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.authGateCancelText}>Cancel</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -352,9 +356,9 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
       {/* Header */}
       <View style={styles.header}>
         <TouchableOpacity onPress={onBack} accessibilityRole="button" accessibilityLabel="Back">
-          <Text style={styles.backText}>‹ Back</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.backText}>‹ Back</Text>
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>
+        <Text maxFontSizeMultiplier={2} style={styles.headerTitle}>
           {petName ? `${petName}'s Records` : 'Medical Records'}
         </Text>
         <TouchableOpacity
@@ -362,13 +366,14 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
           accessibilityRole="button"
           accessibilityLabel="Filters"
         >
-          <Text style={styles.filterBtn}>Filter</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.filterBtn}>Filter</Text>
         </TouchableOpacity>
       </View>
 
       {/* Search bar */}
       <View style={styles.searchRow}>
         <TextInput
+          maxFontSizeMultiplier={2}
           style={styles.searchInput}
           placeholder="Search records…"
           placeholderTextColor="#9CA3AF"
@@ -380,7 +385,7 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
         />
         {isSearchMode ? (
           <TouchableOpacity style={styles.clearBtn} onPress={clearSearch}>
-            <Text style={styles.clearBtnText}>✕</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.clearBtnText}>✕</Text>
           </TouchableOpacity>
         ) : (
           <TouchableOpacity
@@ -388,7 +393,7 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
             onPress={() => void handleSearch()}
             accessibilityRole="button"
           >
-            <Text style={styles.searchBtnText}>Search</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.searchBtnText}>Search</Text>
           </TouchableOpacity>
         )}
       </View>
@@ -403,21 +408,21 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
         >
           {selectedType ? (
             <View style={styles.chip}>
-              <Text style={styles.chipText}>{selectedType}</Text>
+              <Text maxFontSizeMultiplier={2} style={styles.chipText}>{selectedType}</Text>
             </View>
           ) : null}
           {startDate ? (
             <View style={styles.chip}>
-              <Text style={styles.chipText}>From: {startDate}</Text>
+              <Text maxFontSizeMultiplier={2} style={styles.chipText}>From: {startDate}</Text>
             </View>
           ) : null}
           {endDate ? (
             <View style={styles.chip}>
-              <Text style={styles.chipText}>To: {endDate}</Text>
+              <Text maxFontSizeMultiplier={2} style={styles.chipText}>To: {endDate}</Text>
             </View>
           ) : null}
           <TouchableOpacity style={styles.chipClear} onPress={resetFilters}>
-            <Text style={styles.chipClearText}>Clear</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.chipClearText}>Clear</Text>
           </TouchableOpacity>
         </ScrollView>
       ) : null}
@@ -442,7 +447,7 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
           // Layout
           contentContainerStyle={records.length === 0 ? styles.emptyContainer : styles.list}
           ListEmptyComponent={
-            <Text style={styles.emptyText}>
+            <Text maxFontSizeMultiplier={2} style={styles.emptyText}>
               {isSearchMode ? `No results for "${searchQuery}".` : 'No records found.'}
             </Text>
           }
@@ -459,13 +464,13 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
         <View style={styles.overlay}>
           <View style={styles.filterSheet}>
             <View style={styles.filterHeader}>
-              <Text style={styles.filterTitle}>Filter Records</Text>
+              <Text maxFontSizeMultiplier={2} style={styles.filterTitle}>Filter Records</Text>
               <TouchableOpacity onPress={() => setFiltersVisible(false)}>
-                <Text style={styles.filterClose}>✕</Text>
+                <Text maxFontSizeMultiplier={2} style={styles.filterClose}>✕</Text>
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.filterLabel}>Record Type</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.filterLabel}>Record Type</Text>
             <View style={styles.typeRow}>
               {RECORD_TYPES.map(({ label, value }) => (
                 <TouchableOpacity
@@ -474,6 +479,7 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
                   onPress={() => setSelectedType(value)}
                 >
                   <Text
+                    maxFontSizeMultiplier={2}
                     style={[
                       styles.typeChipText,
                       selectedType === value && styles.typeChipTextActive,
@@ -485,11 +491,12 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
               ))}
             </View>
 
-            <Text style={styles.filterLabel}>Date Range</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.filterLabel}>Date Range</Text>
             <View style={styles.dateRow}>
               <View style={styles.dateField}>
-                <Text style={styles.dateFieldLabel}>From</Text>
+                <Text maxFontSizeMultiplier={2} style={styles.dateFieldLabel}>From</Text>
                 <TextInput
+                  maxFontSizeMultiplier={2}
                   style={styles.dateInput}
                   placeholder="YYYY-MM-DD"
                   placeholderTextColor="#9CA3AF"
@@ -499,8 +506,9 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
                 />
               </View>
               <View style={styles.dateField}>
-                <Text style={styles.dateFieldLabel}>To</Text>
+                <Text maxFontSizeMultiplier={2} style={styles.dateFieldLabel}>To</Text>
                 <TextInput
+                  maxFontSizeMultiplier={2}
                   style={styles.dateInput}
                   placeholder="YYYY-MM-DD"
                   placeholderTextColor="#9CA3AF"
@@ -512,10 +520,10 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
             </View>
 
             <TouchableOpacity style={styles.applyBtn} onPress={applyFilters}>
-              <Text style={styles.applyBtnText}>Apply Filters</Text>
+              <Text maxFontSizeMultiplier={2} style={styles.applyBtnText}>Apply Filters</Text>
             </TouchableOpacity>
             <TouchableOpacity style={styles.resetBtn} onPress={resetFilters}>
-              <Text style={styles.resetBtnText}>Reset</Text>
+              <Text maxFontSizeMultiplier={2} style={styles.resetBtnText}>Reset</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -527,9 +535,9 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
           <View style={styles.container}>
             <View style={styles.header}>
               <TouchableOpacity onPress={() => setDetailRecord(null)}>
-                <Text style={styles.backText}>‹ Back</Text>
+                <Text maxFontSizeMultiplier={2} style={styles.backText}>‹ Back</Text>
               </TouchableOpacity>
-              <Text style={styles.headerTitle}>Record Details</Text>
+              <Text maxFontSizeMultiplier={2} style={styles.headerTitle}>Record Details</Text>
               <View style={{ width: 50 }} />
             </View>
             <ScrollView contentContainerStyle={styles.detailBody}>
@@ -584,8 +592,8 @@ const MedicalRecordViewerScreen: React.FC<Props> = ({ petId, petName, onBack }) 
 
 const DetailRow = ({ label, value }: { label: string; value: string }) => (
   <View style={styles.detailRow}>
-    <Text style={styles.detailLabel}>{label}</Text>
-    <Text style={styles.detailValue}>{value}</Text>
+    <Text maxFontSizeMultiplier={2} style={styles.detailLabel}>{label}</Text>
+    <Text maxFontSizeMultiplier={2} style={styles.detailValue}>{value}</Text>
   </View>
 );
 

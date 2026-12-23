@@ -13,10 +13,14 @@ import {
 import {
   clearDraft,
   createNote,
+  createSymptomJournalEntry,
+  getSymptomJournalEntries,
+  getSymptomTrendIndicator,
   loadDraft,
   saveDraftLocally,
   type ClinicalNoteAccessControl,
   type ClinicalNoteAttachment,
+  type SymptomJournalEntry,
 } from '../services/noteService';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -80,6 +84,15 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const isDirtyRef = useRef(false);
   const autoSaveTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Symptom observation journal (#1290)
+  const [symptomNotes, setSymptomNotes] = useState('');
+  const [symptomTagsInput, setSymptomTagsInput] = useState('');
+  const [symptomSeverity, setSymptomSeverity] = useState<1 | 2 | 3 | 4 | 5>(3);
+  const [symptomPhotoInput, setSymptomPhotoInput] = useState('');
+  const [symptomAppointmentId, setSymptomAppointmentId] = useState('');
+  const [journalEntries, setJournalEntries] = useState<SymptomJournalEntry[]>([]);
+  const [journalLoading, setJournalLoading] = useState(false);
 
   // ─── Hydrate draft on mount ──────────────────────────────────────────────
   useEffect(() => {
@@ -222,6 +235,58 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
     setSaveStatus('idle');
   };
 
+  const loadJournal = useCallback(async () => {
+    const pid = petId.trim();
+    if (!pid) return;
+    setJournalLoading(true);
+    try {
+      const entries = await getSymptomJournalEntries(pid);
+      setJournalEntries(entries);
+    } finally {
+      setJournalLoading(false);
+    }
+  }, [petId]);
+
+  useEffect(() => {
+    void loadJournal();
+  }, [loadJournal]);
+
+  const handleAddSymptomEntry = async () => {
+    const pid = petId.trim();
+    if (!pid) {
+      Alert.alert('Validation', 'Pet ID is required to log a symptom observation.');
+      return;
+    }
+    if (!symptomNotes.trim() && !symptomTagsInput.trim()) {
+      Alert.alert('Validation', 'Add symptom notes or at least one tag.');
+      return;
+    }
+    const tags = symptomTagsInput
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const photoUris = symptomPhotoInput
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    await createSymptomJournalEntry({
+      petId: pid,
+      appointmentId: symptomAppointmentId.trim() || undefined,
+      severity: symptomSeverity,
+      symptomTags: tags,
+      notes: symptomNotes,
+      photoUris,
+    });
+    setSymptomNotes('');
+    setSymptomTagsInput('');
+    setSymptomPhotoInput('');
+    setSymptomAppointmentId('');
+    setSymptomSeverity(3);
+    await loadJournal();
+  };
+
+  const symptomTrend = getSymptomTrendIndicator(journalEntries);
+
   // ─── Submit ──────────────────────────────────────────────────────────────
   const handleSubmit = async () => {
     const pid = petId.trim();
@@ -280,16 +345,17 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
           accessibilityRole="button"
           accessibilityLabel="Go back"
         >
-          <Text style={styles.headerBackText}>‹ Back</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.headerBackText}>‹ Back</Text>
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Clinical Notes</Text>
-        <Text style={styles.headerDraft}>{draftLabel ?? ''}</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.headerTitle}>Clinical Notes</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.headerDraft}>{draftLabel ?? ''}</Text>
       </View>
 
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {/* IDs */}
-        <Text style={styles.label}>Pet ID</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.label}>Pet ID</Text>
         <TextInput
+          maxFontSizeMultiplier={2}
           style={styles.input}
           value={petId}
           placeholder="Pet ID"
@@ -302,8 +368,9 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
           accessibilityLabel="Pet ID"
         />
 
-        <Text style={styles.label}>Vet ID</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.label}>Vet ID</Text>
         <TextInput
+          maxFontSizeMultiplier={2}
           style={styles.input}
           value={vetId}
           placeholder="Vet ID"
@@ -316,7 +383,7 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
         />
 
         {/* Templates */}
-        <Text style={styles.sectionTitle}>Common Templates</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.sectionTitle}>Common Templates</Text>
         <View style={styles.templateRow}>
           {COMMON_TEMPLATES.map((template, index) => (
             <TouchableOpacity
@@ -326,15 +393,16 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
               accessibilityRole="button"
               accessibilityLabel={`Apply ${template.title} template`}
             >
-              <Text style={styles.templateButtonText}>{template.title}</Text>
+              <Text maxFontSizeMultiplier={2} style={styles.templateButtonText}>{template.title}</Text>
             </TouchableOpacity>
           ))}
         </View>
 
         {/* ── SOAP ── */}
-        <Text style={styles.soapLabel}>S — Subjective</Text>
-        <Text style={styles.soapHint}>Owner-reported history and presenting complaint</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapLabel}>S — Subjective</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapHint}>Owner-reported history and presenting complaint</Text>
         <TextInput
+          maxFontSizeMultiplier={2}
           style={[styles.input, styles.multiline]}
           value={subjective}
           placeholder="What the owner observed or reports…"
@@ -347,9 +415,10 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
           accessibilityLabel="Subjective"
         />
 
-        <Text style={styles.soapLabel}>O — Objective</Text>
-        <Text style={styles.soapHint}>Physical exam findings and measurable data</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapLabel}>O — Objective</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapHint}>Physical exam findings and measurable data</Text>
         <TextInput
+          maxFontSizeMultiplier={2}
           style={[styles.input, styles.multiline]}
           value={objective}
           placeholder="Vitals, exam findings, lab results…"
@@ -362,9 +431,10 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
           accessibilityLabel="Objective"
         />
 
-        <Text style={styles.soapLabel}>A — Assessment</Text>
-        <Text style={styles.soapHint}>Diagnosis or differential diagnoses</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapLabel}>A — Assessment</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapHint}>Diagnosis or differential diagnoses</Text>
         <TextInput
+          maxFontSizeMultiplier={2}
           style={[styles.input, styles.multiline]}
           value={assessment}
           placeholder="Clinical impression and diagnosis…"
@@ -377,9 +447,10 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
           accessibilityLabel="Assessment"
         />
 
-        <Text style={styles.soapLabel}>P — Plan</Text>
-        <Text style={styles.soapHint}>Treatment, medications, and follow-up</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapLabel}>P — Plan</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.soapHint}>Treatment, medications, and follow-up</Text>
         <TextInput
+          maxFontSizeMultiplier={2}
           style={[styles.input, styles.multiline]}
           value={plan}
           placeholder="Treatment plan and next steps…"
@@ -393,9 +464,10 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
         />
 
         {/* Attachments */}
-        <Text style={styles.sectionTitle}>Attachments</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.sectionTitle}>Attachments</Text>
         <View style={styles.attachmentRow}>
           <TextInput
+            maxFontSizeMultiplier={2}
             style={[styles.input, styles.attachmentInput]}
             value={measurementLabel}
             placeholder="Measurement label"
@@ -403,6 +475,7 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
             accessibilityLabel="Measurement label"
           />
           <TextInput
+            maxFontSizeMultiplier={2}
             style={[styles.input, styles.attachmentInput]}
             value={measurementValue}
             placeholder="Value"
@@ -415,12 +488,13 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
             accessibilityRole="button"
             accessibilityLabel="Add measurement"
           >
-            <Text style={styles.addButtonText}>Add</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.addButtonText}>Add</Text>
           </TouchableOpacity>
         </View>
 
         <View style={styles.attachmentRow}>
           <TextInput
+            maxFontSizeMultiplier={2}
             style={[styles.input, styles.attachmentInput]}
             value={photoLabel}
             placeholder="Photo label"
@@ -428,6 +502,7 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
             accessibilityLabel="Photo label"
           />
           <TextInput
+            maxFontSizeMultiplier={2}
             style={[styles.input, styles.attachmentInput]}
             value={photoReference}
             placeholder="Reference metadata"
@@ -440,7 +515,7 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
             accessibilityRole="button"
             accessibilityLabel="Add photo reference"
           >
-            <Text style={styles.addButtonText}>Add</Text>
+            <Text maxFontSizeMultiplier={2} style={styles.addButtonText}>Add</Text>
           </TouchableOpacity>
         </View>
 
@@ -449,8 +524,8 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
             {attachments.map((a) => (
               <View key={a.id} style={styles.attachmentItem}>
                 <View style={styles.attachmentItemContent}>
-                  <Text style={styles.attachmentMeta}>{a.type.toUpperCase()}</Text>
-                  <Text style={styles.attachmentText}>
+                  <Text maxFontSizeMultiplier={2} style={styles.attachmentMeta}>{a.type.toUpperCase()}</Text>
+                  <Text maxFontSizeMultiplier={2} style={styles.attachmentText}>
                     {a.label} — {a.value}
                   </Text>
                 </View>
@@ -460,7 +535,7 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
                   accessibilityRole="button"
                   accessibilityLabel={`Remove ${a.label}`}
                 >
-                  <Text style={styles.removeText}>✕</Text>
+                  <Text maxFontSizeMultiplier={2} style={styles.removeText}>✕</Text>
                 </TouchableOpacity>
               </View>
             ))}
@@ -468,9 +543,9 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
         )}
 
         {/* Access Control */}
-        <Text style={styles.sectionTitle}>Access Control</Text>
+        <Text maxFontSizeMultiplier={2} style={styles.sectionTitle}>Access Control</Text>
         <View style={styles.accessRow}>
-          <Text style={styles.accessLabel}>Grant vet read access</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.accessLabel}>Grant vet read access</Text>
           <Switch
             value={allowVetAccess}
             onValueChange={setAllowVetAccess}
@@ -487,11 +562,105 @@ const ClinicalNotesScreen: React.FC<ClinicalNotesScreenProps> = ({
             accessibilityRole="button"
             accessibilityLabel="Submit and anchor note"
           >
-            <Text style={styles.submitButtonText}>
+            <Text maxFontSizeMultiplier={2} style={styles.submitButtonText}>
               {submitting ? 'Anchoring…' : 'Submit & Anchor Note'}
             </Text>
           </TouchableOpacity>
         </View>
+
+        {/* Symptom Observation Journal */}
+        <Text style={styles.sectionTitle}>Symptom Observation Journal</Text>
+        <Text style={styles.soapHint}>
+          Log daily observations to share with your vet. Trend: {symptomTrend.replace('_', ' ')}
+        </Text>
+
+        <Text style={styles.label}>Appointment ID (optional)</Text>
+        <TextInput
+          style={styles.input}
+          value={symptomAppointmentId}
+          placeholder="Link to appointment (optional)"
+          onChangeText={setSymptomAppointmentId}
+          autoCapitalize="none"
+          accessibilityLabel="Symptom appointment ID"
+        />
+
+        <Text style={styles.label}>Symptom tags (comma separated)</Text>
+        <TextInput
+          style={styles.input}
+          value={symptomTagsInput}
+          placeholder="limping, lethargy, appetite"
+          onChangeText={setSymptomTagsInput}
+          accessibilityLabel="Symptom tags"
+        />
+
+        <Text style={styles.label}>Severity (1-5)</Text>
+        <View style={styles.severityRow}>
+          {[1, 2, 3, 4, 5].map((level) => (
+            <TouchableOpacity
+              key={level}
+              style={[styles.severityButton, symptomSeverity === level && styles.severityButtonActive]}
+              onPress={() => setSymptomSeverity(level as 1 | 2 | 3 | 4 | 5)}
+              accessibilityRole="button"
+              accessibilityLabel={`Severity ${level}`}
+            >
+              <Text style={[styles.severityButtonText, symptomSeverity === level && styles.severityButtonTextActive]}>
+                {level}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        <Text style={styles.label}>Observation notes</Text>
+        <TextInput
+          style={[styles.input, styles.multiline]}
+          value={symptomNotes}
+          placeholder="Describe what you observed..."
+          onChangeText={setSymptomNotes}
+          multiline
+          textAlignVertical="top"
+          accessibilityLabel="Symptom observation notes"
+        />
+
+        <Text style={styles.label}>Photo references (optional, comma separated)</Text>
+        <TextInput
+          style={styles.input}
+          value={symptomPhotoInput}
+          placeholder="photo-uri-1, photo-uri-2"
+          onChangeText={setSymptomPhotoInput}
+          accessibilityLabel="Symptom photo references"
+        />
+
+        <TouchableOpacity
+          style={styles.addJournalButton}
+          onPress={() => void handleAddSymptomEntry()}
+          accessibilityRole="button"
+          accessibilityLabel="Add symptom journal entry"
+        >
+          <Text style={styles.addButtonText}>Add Journal Entry</Text>
+        </TouchableOpacity>
+
+        <Text style={styles.sectionTitle}>Symptom Timeline</Text>
+        {journalLoading ? <Text style={styles.soapHint}>Loading journal…</Text> : null}
+        {!journalLoading && journalEntries.length === 0 ? (
+          <Text style={styles.soapHint}>No symptom observations yet.</Text>
+        ) : null}
+        {journalEntries.map((entry) => (
+          <View key={entry.id} style={styles.journalCard}>
+            <Text style={styles.attachmentMeta}>
+              {new Date(entry.observedAt).toLocaleString()} • Severity {entry.severity}
+            </Text>
+            <Text style={styles.attachmentText}>
+              Tags: {entry.symptomTags.length ? entry.symptomTags.join(', ') : 'None'}
+            </Text>
+            {entry.notes ? <Text style={styles.attachmentText}>{entry.notes}</Text> : null}
+            {entry.appointmentId ? (
+              <Text style={styles.attachmentMeta}>Appointment: {entry.appointmentId}</Text>
+            ) : null}
+            {entry.photoUris.length > 0 ? (
+              <Text style={styles.attachmentMeta}>Photos: {entry.photoUris.join(', ')}</Text>
+            ) : null}
+          </View>
+        ))}
       </ScrollView>
     </View>
   );
@@ -586,6 +755,35 @@ const styles = StyleSheet.create({
   },
   submitButtonDisabled: { backgroundColor: '#a5b4fc' },
   submitButtonText: { color: '#fff', fontWeight: '700', fontSize: 16 },
+  severityRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  severityButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#d1d5db',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#fff',
+  },
+  severityButtonActive: { backgroundColor: '#1f65ff', borderColor: '#1f65ff' },
+  severityButtonText: { color: '#374151', fontWeight: '600' },
+  severityButtonTextActive: { color: '#fff' },
+  addJournalButton: {
+    paddingVertical: 12,
+    borderRadius: 10,
+    backgroundColor: '#1f65ff',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  journalCard: {
+    marginBottom: 10,
+    backgroundColor: '#f8fafc',
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+  },
 });
 
 export default ClinicalNotesScreen;

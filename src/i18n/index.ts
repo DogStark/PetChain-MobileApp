@@ -12,6 +12,7 @@ export const SUPPORTED_LANGUAGES = [
   { code: 'en', label: 'English', rtl: false },
   { code: 'es', label: 'Español', rtl: false },
   { code: 'ar', label: 'العربية', rtl: true },
+  { code: 'he', label: 'עברית', rtl: true },
 ] as const;
 
 export type LanguageCode = (typeof SUPPORTED_LANGUAGES)[number]['code'];
@@ -20,6 +21,22 @@ export const RTL_LANGUAGES = new Set(SUPPORTED_LANGUAGES.filter((l) => l.rtl).ma
 
 export function isRTL(lang: string): boolean {
   return RTL_LANGUAGES.has(lang as LanguageCode);
+}
+
+/**
+ * Supported language matching the device locale, or 'en'. Reads the platform
+ * locale directly because i18n is initialised with `lng: 'en'` and only switches
+ * after the user's saved preference loads. `iw` is Hebrew's legacy ISO code,
+ * still reported by some Android builds.
+ */
+export function getDeviceLanguage(): LanguageCode {
+  try {
+    const raw = Intl.DateTimeFormat().resolvedOptions().locale.split('-')[0];
+    const code = raw === 'iw' ? 'he' : raw;
+    return SUPPORTED_LANGUAGES.some((l) => l.code === code) ? (code as LanguageCode) : 'en';
+  } catch {
+    return 'en';
+  }
 }
 
 /** Lazy-load a locale bundle. Returns null if already loaded or unknown. */
@@ -36,6 +53,9 @@ async function loadLocale(lang: string): Promise<void> {
       break;
     case 'ar':
       bundle = await import('./locales/ar');
+      break;
+    case 'he':
+      bundle = await import('./locales/he');
       break;
     default:
       return;

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
+  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,14 +12,19 @@ import {
 } from 'react-native';
 
 import {
+  buildHandoverChecklist,
   checkAccess,
   clearLocalHandovers,
+  HANDOVER_CHECKLIST_ITEMS,
+  initiateFosterHandover,
   loadHandovers,
   recordHandover,
   syncHandovers,
+  validateCarerEmail,
   type FosterHandoverDraft,
   type FosterHandoverRecord,
   type FosterHandoverSyncResult,
+  type HandoverChecklist,
 } from '../services/fosterHandoverService';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -92,6 +98,10 @@ const FosterHandoverScreen: React.FC<FosterHandoverScreenProps> = ({ petId, petN
   const [draft, setDraft] = useState<FosterHandoverDraft>(emptyDraft);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [carerEmail, setCarerEmail] = useState('');
+  const [checklist, setChecklist] = useState<HandoverChecklist>(buildHandoverChecklist);
+  const [handoverError, setHandoverError] = useState<string | null>(null);
+  const [handingOver, setHandingOver] = useState(false);
 
   const applySync = useCallback((result: FosterHandoverSyncResult) => {
     setRecords(result.records);
@@ -165,6 +175,49 @@ const FosterHandoverScreen: React.FC<FosterHandoverScreenProps> = ({ petId, petN
       setSubmitting(false);
     }
   }, [applySync, draft, petId, submitting]);
+
+  const toggleChecklistItem = useCallback((key: keyof HandoverChecklist) => {
+    setChecklist((current) => ({ ...current, [key]: !current[key] }));
+  }, []);
+
+  const completeHandover = useCallback(async () => {
+    setHandingOver(true);
+    setHandoverError(null);
+    try {
+      await initiateFosterHandover(petId, carerEmail, checklist);
+      AccessibilityInfo.announceForAccessibility('Handover complete');
+      // Access to this pet has been archived, so reloading shows the denied state.
+      await load();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not complete the handover.';
+      setHandoverError(message);
+      AccessibilityInfo.announceForAccessibility(message);
+    } finally {
+      setHandingOver(false);
+    }
+  }, [carerEmail, checklist, load, petId]);
+
+  const handleHandover = useCallback(() => {
+    if (handingOver) return;
+    const emailProblem = validateCarerEmail(carerEmail);
+    if (emailProblem) {
+      setHandoverError(emailProblem);
+      return;
+    }
+    if (!HANDOVER_CHECKLIST_ITEMS.every((item) => checklist[item.key])) {
+      setHandoverError('Confirm every checklist item before handing over.');
+      return;
+    }
+    setHandoverError(null);
+    Alert.alert(
+      `Hand over ${subject}?`,
+      `${subject} will move to ${carerEmail.trim()}. Your foster access to this pet will be archived.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Hand over', style: 'destructive', onPress: () => void completeHandover() },
+      ],
+    );
+  }, [carerEmail, checklist, completeHandover, handingOver, subject]);
 
   if (status === 'loading') {
     return (
@@ -261,6 +314,65 @@ const FosterHandoverScreen: React.FC<FosterHandoverScreenProps> = ({ petId, petN
             style={[styles.button, submitting && styles.buttonDisabled]}
           >
             <Text style={styles.buttonText}>Record handover</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {canWrite ? (
+        <View style={styles.form} accessibilityLabel="Hand over to a new carer">
+          <Text style={styles.sectionTitle} accessibilityRole="header">
+            Hand over to a new carer
+          </Text>
+
+          <Text style={styles.label}>New carer email</Text>
+          <TextInput
+            style={styles.input}
+            value={carerEmail}
+            onChangeText={setCarerEmail}
+            placeholder="name@example.com"
+            placeholderTextColor="#8A8A8E"
+            accessibilityLabel="New carer email"
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="email"
+          />
+
+          <Text style={styles.label}>Handover checklist</Text>
+          {HANDOVER_CHECKLIST_ITEMS.map((item) => {
+            const checked = checklist[item.key];
+            return (
+              <Pressable
+                key={item.key}
+                onPress={() => toggleChecklistItem(item.key)}
+                style={styles.checkRow}
+                accessibilityRole="checkbox"
+                accessibilityLabel={item.label}
+                accessibilityState={{ checked }}
+              >
+                <View style={[styles.checkBox, checked && styles.checkBoxChecked]}>
+                  {checked ? <Text style={styles.checkMark}>✓</Text> : null}
+                </View>
+                <Text style={styles.checkLabel}>{item.label}</Text>
+              </Pressable>
+            );
+          })}
+
+          {handoverError ? (
+            <Text style={styles.error} accessibilityRole="alert">
+              {handoverError}
+            </Text>
+          ) : null}
+
+          <Pressable
+            onPress={handleHandover}
+            disabled={handingOver}
+            accessibilityRole="button"
+            accessibilityLabel="Hand over pet"
+            accessibilityState={{ disabled: handingOver, busy: handingOver }}
+            style={[styles.button, handingOver && styles.buttonDisabled]}
+          >
+            <Text style={styles.buttonText}>Hand over pet</Text>
           </Pressable>
         </View>
       ) : null}
@@ -367,6 +479,36 @@ const styles = StyleSheet.create({
   },
   buttonDisabled: {
     opacity: 0.5,
+  },
+  checkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 44,
+    gap: 12,
+  },
+  checkBox: {
+    width: 24,
+    height: 24,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#C7C7CC',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFFFFF',
+  },
+  checkBoxChecked: {
+    backgroundColor: '#0A6CFF',
+    borderColor: '#0A6CFF',
+  },
+  checkMark: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  checkLabel: {
+    flex: 1,
+    fontSize: 15,
+    color: '#1C1C1E',
   },
   buttonText: {
     fontSize: 16,

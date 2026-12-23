@@ -247,6 +247,58 @@ export async function recordHandover(
   return next;
 }
 
+// ─── Handover ─────────────────────────────────────────────────────────────────
+
+export const HANDOVER_CHECKLIST_ITEMS = [
+  { key: 'medicalRecords', label: 'Medical records shared with the new carer' },
+  { key: 'medications', label: 'Medications and doses handed over' },
+  { key: 'vaccinationStatus', label: 'Vaccination status confirmed' },
+  { key: 'feedingSchedule', label: 'Feeding schedule handed over' },
+] as const;
+
+export type HandoverChecklistKey = (typeof HANDOVER_CHECKLIST_ITEMS)[number]['key'];
+export type HandoverChecklist = Record<HandoverChecklistKey, boolean>;
+
+export function buildHandoverChecklist(): HandoverChecklist {
+  return {
+    medicalRecords: false,
+    medications: false,
+    vaccinationStatus: false,
+    feedingSchedule: false,
+  };
+}
+
+/** Returns a user-facing message when the carer email is not usable, or null when it is. */
+export function validateCarerEmail(email: string): string | null {
+  const trimmed = email.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+    return 'Enter the new carer’s email address.';
+  }
+  return null;
+}
+
+/**
+ * Hands the pet to the new carer on the server: shares the medical record,
+ * records the ownership transfer, and archives the caller's foster access.
+ */
+export async function initiateFosterHandover(
+  petId: string,
+  carerEmail: string,
+  checklist: HandoverChecklist,
+): Promise<void> {
+  try {
+    await api.post(`/family-sharing/pets/${encodeURIComponent(petId)}/foster-handover`, {
+      carerEmail: carerEmail.trim(),
+      checklist,
+    });
+  } catch (error) {
+    const status = statusFromError(error);
+    if (status === 404) throw new Error('No PetChain account was found with that email.');
+    if (status === 403) throw new Error("You don't have permission to hand over this pet.");
+    throw new Error('Could not complete the handover. Please try again.');
+  }
+}
+
 // ─── Sync ─────────────────────────────────────────────────────────────────────
 
 async function publishEntry(
@@ -328,4 +380,7 @@ export const fosterHandoverService = {
   recordHandover,
   syncHandovers,
   validateDraft,
+  buildHandoverChecklist,
+  validateCarerEmail,
+  initiateFosterHandover,
 };

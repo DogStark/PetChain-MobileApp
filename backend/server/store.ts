@@ -182,8 +182,9 @@ export interface StoredReferralCredit {
   referralId: string;
   creditType: 'premium_days';
   amount: number;
-  status: 'active' | 'redeemed';
+  status: 'active' | 'redeemed' | 'expired';
   awardedAt: string;
+  expiresAt: string;
 }
 
 export interface StoredReferralRedemption {

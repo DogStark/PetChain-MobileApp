@@ -21,3 +21,6 @@ CREATE INDEX IF NOT EXISTS idx_payment_idempotency_keys_status
 CREATE INDEX IF NOT EXISTS idx_payment_idempotency_keys_expires_at
   ON payment_idempotency_keys (expires_at);
 
+-- Index to support efficient stale-key counting and cleanup by TTL
+CREATE INDEX IF NOT EXISTS idx_payment_idempotency_keys_created_at
+  ON payment_idempotency_keys (created_at);

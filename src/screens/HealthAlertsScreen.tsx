@@ -25,7 +25,22 @@ import {
   updateCareReminderQuietHours,
   type QuietHoursSettings,
 } from '../services/notificationService';
+import apiClient from '../services/apiClient';
 import { useSecureScreen } from '../utils/secureScreen';
+
+type ThresholdBreachAlert = {
+  id: string;
+  pet_id: string;
+  metric: string;
+  direction: 'below_min' | 'above_max';
+  value: number | string;
+  threshold_value: number | string;
+  title: string;
+  body: string;
+  created_at: string;
+  is_read: boolean;
+};
+
 
 const QUIET_HOUR_OPTIONS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
 
@@ -77,6 +92,7 @@ const HealthAlertsScreen: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [running, setRunning] = useState(false);
+  const [thresholdAlerts, setThresholdAlerts] = useState<ThresholdBreachAlert[]>([]);
 
   const [quietHours, setQuietHours] = useState<QuietHoursSettings | null>(null);
   const [quietHoursLoading, setQuietHoursLoading] = useState(true);
@@ -86,8 +102,17 @@ const HealthAlertsScreen: React.FC = () => {
   const [reduceMotion, setReduceMotion] = useState(false);
 
   const load = useCallback(async () => {
-    const next = await getHealthAlerts('active');
+    const [next] = await Promise.all([
+      getHealthAlerts('active'),
+    ]);
     setAlerts(next);
+    try {
+      const res = await apiClient.get('/api/vitals/alerts/thresholds');
+      const rows = (res.data?.data ?? res.data ?? []) as ThresholdBreachAlert[];
+      setThresholdAlerts(Array.isArray(rows) ? rows : []);
+    } catch {
+      // Threshold alerts are optional; keep screen usable offline.
+    }
   }, []);
 
   const loadQuietHours = useCallback(async () => {
@@ -349,6 +374,25 @@ const HealthAlertsScreen: React.FC = () => {
         ) : null}
       </View>
 
+      <View style={styles.sectionBlock}>
+        <Text style={styles.sectionLabel}>Threshold breaches</Text>
+        {thresholdAlerts.length ? (
+          thresholdAlerts.map((alert) => (
+            <View key={alert.id} style={styles.card}>
+              <Text style={styles.alertTitle}>{alert.title || `${alert.metric} threshold breached`}</Text>
+              <Text style={styles.alertDate}>{formatDate(alert.created_at)}</Text>
+              <Text style={styles.factorChip}>Metric: {String(alert.metric).replace('_', ' ')}</Text>
+              <Text style={styles.factorChip}>Recorded value: {String(alert.value)}</Text>
+              <Text style={styles.factorChip}>Threshold: {String(alert.threshold_value)} ({alert.direction === 'above_max' ? 'max' : 'min'})</Text>
+              {alert.body ? <Text style={styles.modelText}>{alert.body}</Text> : null}
+            </View>
+          ))
+        ) : (
+          <Text style={styles.emptyText}>No threshold breaches recorded.</Text>
+        )}
+      </View>
+
+      <Text style={styles.sectionLabel}>Predictive alerts</Text>
       {alerts.length ? (
         alerts.map((alert) => (
           <View key={alert.id} style={styles.card}>
@@ -402,6 +446,7 @@ const HealthAlertsScreen: React.FC = () => {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#f5f5f5' },
   content: { padding: 18, paddingBottom: 36 },
+  sectionBlock: { marginBottom: 16 },
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#f5f5f5' },
   headerRow: {
     flexDirection: 'row',
