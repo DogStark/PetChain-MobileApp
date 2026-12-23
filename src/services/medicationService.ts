@@ -57,6 +57,8 @@ export interface DoseLog {
   snoozedUntil?: string;
   /** Instant the dose was acknowledged (taken/skipped/snoozed) (#1049). */
   acknowledgedAt?: string;
+  /** Caregiver who administered/recorded the dose (for history filtering). */
+  administeredBy?: string;
 }
 
 export interface MedicationAdherence {
@@ -302,6 +304,64 @@ export async function updateRefillRequestStatus(
   return next;
 }
 
+export interface DoseHistoryFilters {
+  medicationName?: string;
+  caregiver?: string;
+  startDate?: string; // YYYY-MM-DD (inclusive)
+  endDate?: string; // YYYY-MM-DD (inclusive)
+}
+
+export interface PaginatedDoseHistory<T> {
+  items: T[];
+  page: number;
+  pageSize: number;
+  total: number;
+  hasMore: boolean;
+}
+
+export function filterAndPaginateDoseLogs(
+  logs: DoseLog[],
+  medications: Pick<Medication, 'id' | 'name'>[],
+  filters: DoseHistoryFilters,
+  page: number = 1,
+  pageSize: number = 10,
+): PaginatedDoseHistory<DoseLog> {
+  const medNameById = new Map(medications.map((m) => [m.id, m.name.toLowerCase()]));
+  const nameNeedle = filters.medicationName?.trim().toLowerCase() ?? '';
+  const caregiverNeedle = filters.caregiver?.trim().toLowerCase() ?? '';
+  const startMs = filters.startDate ? new Date(`${filters.startDate}T00:00:00`).getTime() : null;
+  const endMs = filters.endDate ? new Date(`${filters.endDate}T23:59:59.999`).getTime() : null;
+
+  const filtered = logs
+    .filter((log) => {
+      if (nameNeedle) {
+        const medName = medNameById.get(log.medicationId) ?? '';
+        if (!medName.includes(nameNeedle)) return false;
+      }
+      if (caregiverNeedle) {
+        const caregiver = (log.administeredBy ?? '').toLowerCase();
+        if (!caregiver.includes(caregiverNeedle)) return false;
+      }
+      const ts = new Date(log.takenAt).getTime();
+      if (startMs !== null && ts < startMs) return false;
+      if (endMs !== null && ts > endMs) return false;
+      return true;
+    })
+    .sort((a, b) => new Date(b.takenAt).getTime() - new Date(a.takenAt).getTime());
+
+  const safePageSize = Math.max(1, pageSize);
+  const safePage = Math.max(1, page);
+  const start = (safePage - 1) * safePageSize;
+  const items = filtered.slice(start, start + safePageSize);
+  return {
+    items,
+    page: safePage,
+    pageSize: safePageSize,
+    total: filtered.length,
+    hasMore: start + items.length < filtered.length,
+  };
+}
+
 export async function getDoseLogs(): Promise<DoseLog[]> {
   return dbGetDoseLogs<DoseLog>();
 }
@@ -365,6 +425,19 @@ export async function logDoseIdempotent(
   }
   await dbAddDoseLog(withId);
   scheduleWidgetRefresh();
+
+  // Queue offline dose write for sync with client-generated idempotency key.
+  try {
+    const meds = await getMedications();
+    const med = meds.find((m) => m.id === withId.medicationId);
+    if (med?.petId) {
+      const { queueDoseLogForSync } = await import('./doseLogSyncService');
+      await queueDoseLogForSync({ ...withId, petId: med.petId });
+    }
+  } catch {
+    // Local log is authoritative; sync queue can be retried later.
+  }
+
   return { log: withId, duplicate: false };
 }
 

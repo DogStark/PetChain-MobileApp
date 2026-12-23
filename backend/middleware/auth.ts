@@ -293,17 +293,25 @@ export const authorizeRoles = (...roles: UserRole[]) => {
  * Attach after authenticateJWT on any admin-only route.
  */
 export const requireTwoFactor = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
-  if (!req.user) return sendError(res, 401, 'UNAUTHORIZED', 'Authentication required.');
+  const user = req.user;
+  if (!user || user.role !== UserRole.ADMIN) return next();
+  const status = evaluateVetTwoFactor(user.id);
+  if (!status.required) return next();
 
-  const user = store.users.get(req.user.id);
-  if (user?.role === UserRole.ADMIN && !user.twoFactorEnabled) {
-    return sendError(
-      res,
-      403,
-      'TWO_FACTOR_REQUIRED',
-      'Admin accounts must have 2FA enabled. Please set up 2FA before proceeding.',
-    );
+  const path = req.originalUrl ?? req.url ?? '';
+  if (!status.enforced || isTwoFactorSetupPath(path)) {
+    res.setHeader('X-2FA-Setup-Required', status.deadline);
+    return next();
   }
 
-  next();
+  logTwoFactorEnforcement(user, path);
+  res
+    .status(403)
+    .json(
+      errBody(
+        TWO_FACTOR_SETUP_REQUIRED,
+        'Two-factor authentication is required for admin accounts. Set it up to continue.',
+        { deadline: status.deadline, setupPath: '/api/auth/2fa/setup' },
+      ),
+    );
 };

@@ -20,6 +20,11 @@ import type {
   CoOwnerResponse,
 } from '../../backend/types/api';
 import { MULTISIG_ENDPOINTS } from '../../backend/types/api';
+import {
+  CoSignReplayDetectedError,
+  evaluateCoSignEligibility,
+  markCoSignConsumed,
+} from '../utils/coSignReplayGuard';
 
 // ─── Error ────────────────────────────────────────────────────────────────────
 
@@ -213,6 +218,27 @@ export async function signTransaction(
   data: SignTransactionRequest,
 ): Promise<PendingTransactionResponse> {
   try {
+    const pendingTransactions = await getPendingTransactions();
+    const transaction = pendingTransactions.find((item) => item.id === data.transactionId);
+    if (!transaction) {
+      throw new MultisigServiceError(
+        'This co-sign request is no longer pending.',
+        'CO_SIGN_NOT_ELIGIBLE',
+      );
+    }
+
+    const eligibility = evaluateCoSignEligibility(transaction, data.signerPublicKey);
+    if (!eligibility.canSign) {
+      if (eligibility.reason === 'nonce-consumed') throw new CoSignReplayDetectedError();
+      throw new MultisigServiceError(
+        `This co-sign request cannot be signed: ${eligibility.reason ?? 'ineligible'}.`,
+        'CO_SIGN_NOT_ELIGIBLE',
+      );
+    }
+    if (!(await markCoSignConsumed(transaction))) {
+      throw new CoSignReplayDetectedError();
+    }
+
     const endpoint = MULTISIG_ENDPOINTS.MULTISIG_TRANSACTION_SIGN.replace(
       ':id',
       encodeURIComponent(data.transactionId),
@@ -220,6 +246,7 @@ export async function signTransaction(
     const response = await apiClient.post<PendingTransactionResponse>(endpoint, data);
     return response.data;
   } catch (error) {
+    if (error instanceof CoSignReplayDetectedError) throw error;
     throw toMultisigError(error);
   }
 }

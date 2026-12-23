@@ -29,6 +29,49 @@ interface Props {
   onOpenTroubleshooting?: () => void;
 }
 
+type TemplateType = 'medication' | 'appointment' | 'healthCheckin';
+
+const TEMPLATE_TYPES: { key: TemplateType; label: string }[] = [
+  { key: 'medication', label: 'Medication Reminder' },
+  { key: 'appointment', label: 'Appointment Reminder' },
+  { key: 'healthCheckin', label: 'Health Check-in' },
+];
+
+const DEFAULT_TEMPLATES: Record<TemplateType, string> = {
+  medication: 'Time to give {petName} their {medicationName}.',
+  appointment: 'Reminder: {petName} has an appointment with {vetName} at {appointmentTime}.',
+  healthCheckin: 'How is {petName} doing today? Check in with {vetName}.',
+};
+
+const SUPPORTED_VARIABLES = ['petName', 'medicationName', 'appointmentTime', 'vetName'] as const;
+
+const SAMPLE_VALUES: Record<string, string> = {
+  petName: 'Buddy',
+  medicationName: 'Apoquel',
+  appointmentTime: 'Tomorrow at 10:00 AM',
+  vetName: 'Dr. Smith',
+};
+
+const TEMPLATE_STORAGE_KEY = 'notificationTemplates';
+
+function validateTemplate(template: string): string | null {
+  const matches = template.match(/\{([^}]*)\}/g) ?? [];
+  for (const match of matches) {
+    const name = match.slice(1, -1).trim();
+    if (!(SUPPORTED_VARIABLES as readonly string[]).includes(name)) {
+      return `Unsupported variable "{${name}}". Supported variables: ${SUPPORTED_VARIABLES.map((v) => `{${v}}`).join(', ')}.`;
+    }
+  }
+  return null;
+}
+
+function renderTemplate(template: string, values: Record<string, string> = SAMPLE_VALUES): string {
+  return template.replace(/\{([^}]*)\}/g, (full, rawName: string) => {
+    const name = rawName.trim();
+    return Object.prototype.hasOwnProperty.call(values, name) ? values[name] : full;
+  });
+}
+
 const NotificationPreferencesScreen: React.FC<Props> = ({
   onBack,
   onOpenTroubleshooting,
@@ -39,6 +82,8 @@ const NotificationPreferencesScreen: React.FC<Props> = ({
   const [saved, setSaved] = useState(false);
   const [showRationale, setShowRationale] = useState(false);
   const [notifPermissionDenied, setNotifPermissionDenied] = useState(false);
+  const [templates, setTemplates] = useState<Record<TemplateType, string>>(DEFAULT_TEMPLATES);
+  const [templateErrors, setTemplateErrors] = useState<Partial<Record<TemplateType, string>>>({});
   const medicationSwitchRef = useRef<View>(null);
 
   useEffect(() => {
@@ -52,6 +97,14 @@ const NotificationPreferencesScreen: React.FC<Props> = ({
       ]);
       setPrefs(loaded);
       setPets(petList);
+      try {
+        const stored = (loaded as unknown as Record<string, unknown>)[TEMPLATE_STORAGE_KEY];
+        if (stored && typeof stored === 'object') {
+          setTemplates({ ...DEFAULT_TEMPLATES, ...(stored as Partial<Record<TemplateType, string>>) });
+        }
+      } catch {
+        // fall back to defaults
+      }
     })();
   }, []);
 
@@ -61,6 +114,12 @@ const NotificationPreferencesScreen: React.FC<Props> = ({
     },
     [],
   );
+
+  const updateTemplate = (type: TemplateType, value: string) => {
+    setTemplates((prev) => ({ ...prev, [type]: value }));
+    const error = validateTemplate(value);
+    setTemplateErrors((prev) => ({ ...prev, [type]: error ?? undefined }));
+  };
 
   const requestNotificationPermission = async (): Promise<boolean> => {
     const permission = await Notifications.requestPermissionsAsync();
@@ -117,9 +176,24 @@ const NotificationPreferencesScreen: React.FC<Props> = ({
       return;
     }
 
+    const errors: Partial<Record<TemplateType, string>> = {};
+    for (const { key } of TEMPLATE_TYPES) {
+      const error = validateTemplate(templates[key]);
+      if (error) errors[key] = error;
+    }
+    if (Object.keys(errors).length > 0) {
+      setTemplateErrors(errors);
+      Alert.alert('Invalid Template', Object.values(errors).join('\n'));
+      return;
+    }
+
     setSaving(true);
     try {
-      await savePreferences(prefs);
+      const payload = {
+        ...prefs,
+        [TEMPLATE_STORAGE_KEY]: templates,
+      } as NotificationPreferences;
+      await savePreferences(payload);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
     } catch {
@@ -263,92 +337,36 @@ const NotificationPreferencesScreen: React.FC<Props> = ({
           />
         </View>
 
-        {/* ── Sound / Vibration ── */}
-        <SectionHeader title="Sound & Vibration" />
+        {/* ── Notification Templates ── */}
+        <SectionHeader title="Notification Templates" />
         <View style={styles.card}>
-          <Row
-            label="Sound"
-            value={prefs.soundEnabled}
-            onValueChange={(v) => update('soundEnabled', v)}
-          />
-          <View style={styles.sep} />
-          <Row
-            label="Vibration"
-            value={prefs.vibrationEnabled}
-            onValueChange={(v) => update('vibrationEnabled', v)}
-          />
-          <View style={styles.sep} />
-          <Row
-            label="Badge Count"
-            value={prefs.badgeEnabled}
-            onValueChange={(v) => update('badgeEnabled', v)}
-          />
-        </View>
-
-        {/* ── Android Channels (current only) ── */}
-        <SectionHeader title="Notification Channels" />
-        <View style={styles.card}>
-          {CURRENT_NOTIFICATION_CHANNELS.map((channel, index) => (
-            <React.Fragment key={channel.id}>
-              {index > 0 ? <View style={styles.sep} /> : null}
-              <View style={styles.channelRow}>
-                <View style={styles.channelInfo}>
-                  <Text style={styles.rowLabel}>{channel.name}</Text>
-                  <Text style={styles.channelDescription}>{channel.description}</Text>
-                </View>
-                <Text style={styles.channelVersion}>v{channel.version}</Text>
-              </View>
-            </React.Fragment>
-          ))}
-          <Text style={styles.hint}>
-            Deprecated channels are removed automatically during app upgrades.
+          <Text style={styles.templateHint}>
+            Customize reminder messages. Supported variables:{' '}
+            {SUPPORTED_VARIABLES.map((v) => `{${v}}`).join(', ')}
           </Text>
-        </View>
-
-        {/* ── Quiet Hours ── */}
-        <SectionHeader title="Quiet Hours" />
-        <View style={styles.card}>
-          <Row
-            label="Enable Quiet Hours"
-            value={prefs.quietHoursEnabled}
-            onValueChange={(v) => update('quietHoursEnabled', v)}
-          />
-          {prefs.quietHoursEnabled && (
-            <>
-              <View style={styles.sep} />
-              <View style={styles.timeRow}>
-                <View style={styles.timeField}>
-                  <Text style={styles.timeLabel}>Start (HH:MM)</Text>
+          {TEMPLATE_TYPES.map(({ key, label }, index) => {
+            const error = templateErrors[key];
+            const preview = renderTemplate(templates[key] || DEFAULT_TEMPLATES[key]);
+            return (
+              <View key={key}>
+                {index > 0 && <View style={styles.sep} />}
+                <View style={styles.templateBlock}>
+                  <Text style={styles.rowLabel}>{label}</Text>
                   <TextInput
-                    style={styles.timeInput}
-                    value={prefs.quietHoursStart}
-                    onChangeText={(v) => update('quietHoursStart', v)}
-                    placeholder="22:00"
-                    keyboardType="numbers-and-punctuation"
-                    maxLength={5}
-                    accessibilityLabel="Quiet hours start time"
+                    style={[styles.templateInput, error ? styles.templateInputError : null]}
+                    value={templates[key]}
+                    onChangeText={(text) => updateTemplate(key, text)}
+                    placeholder={DEFAULT_TEMPLATES[key]}
+                    multiline
+                    accessibilityLabel={`${label} template`}
                   />
-                </View>
-                <View style={styles.timeField}>
-                  <Text style={styles.timeLabel}>End (HH:MM)</Text>
-                  <TextInput
-                    style={styles.timeInput}
-                    value={prefs.quietHoursEnd}
-                    onChangeText={(v) => update('quietHoursEnd', v)}
-                    placeholder="07:00"
-                    keyboardType="numbers-and-punctuation"
-                    maxLength={5}
-                    accessibilityLabel="Quiet hours end time"
-                  />
+                  {error ? <Text style={styles.templateError}>{error}</Text> : null}
+                  <Text style={styles.templatePreviewLabel}>Preview</Text>
+                  <Text style={styles.templatePreview}>{preview}</Text>
                 </View>
               </View>
-              <Text style={styles.hint}>Notifications will be suppressed during quiet hours.</Text>
-              <Text style={styles.urgentNote}>
-                🚨 Urgent alerts (Emergency SOS, medication overdue by &gt;2 h) always bypass quiet
-                hours.
-              </Text>
-            </>
-          )}
+            );
+          })}
         </View>
 
         {/* ── By Pet ── */}
@@ -390,6 +408,14 @@ const NotificationPreferencesScreen: React.FC<Props> = ({
           </Text>
         )}
 
+        <SectionHeader title="Geofence Zones" />
+        <View style={styles.card}>
+          <Text style={styles.rowLabel}>
+            Per-pet geofence zones (Home, Vet clinic, Park) and enter/exit channel settings are configured from each pet profile.
+          </Text>
+        </View>
+
+        {/* ── Save ── */}
         <TouchableOpacity
           style={[styles.saveBtn, saving && styles.saveBtnDisabled]}
           onPress={() => void handleSave()}
@@ -397,11 +423,9 @@ const NotificationPreferencesScreen: React.FC<Props> = ({
           accessibilityRole="button"
           accessibilityLabel="Save notification preferences"
         >
-          {saving ? (
-            <ActivityIndicator color="#fff" />
-          ) : (
-            <Text style={styles.saveBtnText}>Save Preferences</Text>
-          )}
+          <Text style={styles.saveBtnText}>
+            {saving ? 'Saving…' : saved ? 'Saved ✓' : 'Save Preferences'}
+          </Text>
         </TouchableOpacity>
       </ScrollView>
     </View>
@@ -414,62 +438,50 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
     backgroundColor: '#fff',
-    borderBottomWidth: 1,
-    borderBottomColor: '#e0e0e0',
-    gap: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#ddd',
   },
-  backBtn: { padding: 4 },
-  backText: { fontSize: 17, color: '#4CAF50' },
-  title: { fontSize: 17, fontWeight: '700', color: '#1a1a1a' },
+  backBtn: { paddingRight: 12 },
+  backText: { color: '#4CAF50', fontSize: 16 },
+  title: { fontSize: 18, fontWeight: '600', color: '#222' },
   content: { padding: 16, paddingBottom: 40 },
   sectionHeader: {
     fontSize: 13,
     fontWeight: '600',
-    color: '#888',
+    color: '#666',
     textTransform: 'uppercase',
-    letterSpacing: 0.8,
-    marginTop: 20,
+    marginTop: 16,
     marginBottom: 8,
-    marginLeft: 4,
   },
   card: {
     backgroundColor: '#fff',
-    borderRadius: 12,
+    borderRadius: 10,
     paddingHorizontal: 16,
     paddingVertical: 4,
-    shadowColor: '#000',
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
-    elevation: 2,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 14,
+    paddingVertical: 12,
   },
-  rowLabel: { fontSize: 15, color: '#1a1a1a' },
-  sep: { height: 1, backgroundColor: '#f0f0f0' },
-  petName: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#4CAF50',
-    paddingTop: 12,
-    paddingBottom: 4,
-  },
-  timeRow: { flexDirection: 'row', gap: 12, paddingVertical: 12 },
-  timeField: { flex: 1 },
-  timeLabel: { fontSize: 12, color: '#888', marginBottom: 4 },
-  timeInput: {
+  rowLabel: { fontSize: 15, color: '#222' },
+  sep: { height: StyleSheet.hairlineWidth, backgroundColor: '#eee' },
+  templateHint: { fontSize: 12, color: '#888', paddingVertical: 10 },
+  templateBlock: { paddingVertical: 12 },
+  templateInput: {
     borderWidth: 1,
     borderColor: '#ddd',
     borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    fontSize: 15,
-    backgroundColor: '#fafafa',
+    padding: 10,
+    marginTop: 8,
+    fontSize: 14,
+    color: '#222',
+    minHeight: 60,
+    textAlignVertical: 'top',
   },
   hint: { fontSize: 12, color: '#aaa', paddingBottom: 6 },
   channelRow: {
@@ -488,6 +500,10 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 12,
   },
+  templateInputError: { borderColor: '#d32f2f' },
+  templateError: { color: '#d32f2f', fontSize: 12, marginTop: 6 },
+  templatePreviewLabel: { fontSize: 12, color: '#888', marginTop: 10 },
+  templatePreview: { fontSize: 14, color: '#333', marginTop: 4 },
   saveBtn: {
     backgroundColor: '#4CAF50',
     borderRadius: 10,
@@ -496,7 +512,7 @@ const styles = StyleSheet.create({
     marginTop: 24,
   },
   saveBtnDisabled: { opacity: 0.6 },
-  saveBtnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
+  saveBtnText: { color: '#fff', fontSize: 16, fontWeight: '600' },
 });
 
 export default NotificationPreferencesScreen;

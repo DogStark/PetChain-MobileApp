@@ -6,6 +6,7 @@ import { ApolloServer } from '@apollo/server';
 import { expressMiddleware } from '@apollo/server/express4';
 import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHttpServer';
 import { makeExecutableSchema } from '@graphql-tools/schema';
+import { PubSub } from 'graphql-subscriptions';
 import { useServer } from 'graphql-ws/lib/use/ws';
 import * as jwt from 'jsonwebtoken';
 import { WebSocketServer } from 'ws';
@@ -16,6 +17,8 @@ import { createDataLoaders } from '../src/graphql/dataLoaders';
 import { resolvers } from '../src/graphql/resolvers';
 
 const typeDefs = fs.readFileSync(path.join(__dirname, '../graphql/schema.graphql'), 'utf-8');
+
+const pubsub = new PubSub();
 
 const schema = makeExecutableSchema({ typeDefs, resolvers });
 
@@ -47,6 +50,7 @@ export function createGraphQLServer(httpServer: Server) {
         return {
           user: extractUser(authHeader),
           loaders: createDataLoaders(),
+          pubsub,
         } satisfies GraphQLContext;
       },
     },
@@ -77,6 +81,7 @@ export function buildGraphQLMiddleware(apolloServer: ApolloServer<GraphQLContext
     context: async ({ req }): Promise<GraphQLContext> => ({
       user: extractUser(req.headers.authorization),
       loaders: createDataLoaders(),
+      pubsub,
     }),
   });
 }

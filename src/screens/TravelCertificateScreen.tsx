@@ -40,6 +40,7 @@ import {
   getComplianceSummary,
   TravelCertificateError,
 } from '../services/travelCertificateService';
+import { directionalValue } from '../utils/rtl';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -480,7 +481,7 @@ const TravelCertificateScreen: React.FC<Props> = ({ petId, petName, onBack }) =>
                 ? `${selectedCountry.name} (${selectedCountry.code})`
                 : 'Select a country…'}
             </Text>
-            <Text style={styles.chevron}>›</Text>
+            <Text style={styles.chevron}>{directionalValue('›', '‹')}</Text>
           </TouchableOpacity>
 
           <Text style={styles.formLabel}>Travel Date</Text>

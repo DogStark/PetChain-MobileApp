@@ -520,3 +520,72 @@ export async function bookAppointmentWithConflictHandling(
     };
   }
 }
+
+// ─── Care plan tasks (#1289) ─────────────────────────────────────────────────
+
+export interface CarePlanTask {
+  id: string;
+  appointmentId: string;
+  petId?: string;
+  description: string;
+  dueDate?: string;
+  assignedCaregiver?: string;
+  reminderAt?: string;
+  completedAt?: string | null;
+  archivedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function getCarePlanTasks(
+  appointmentId: string,
+  includeArchived = false,
+): Promise<CarePlanTask[]> {
+  const response = await apiClient.get<{ data: CarePlanTask[] }>(
+    `${BASE_URL}/${appointmentId}/care-plan-tasks`,
+    { params: { includeArchived } },
+  );
+  return response.data.data ?? [];
+}
+
+export async function createCarePlanTask(
+  appointmentId: string,
+  task: Pick<CarePlanTask, 'description' | 'dueDate' | 'assignedCaregiver' | 'reminderAt'>,
+): Promise<CarePlanTask> {
+  const response = await apiClient.post<{ data: CarePlanTask }>(
+    `${BASE_URL}/${appointmentId}/care-plan-tasks`,
+    task,
+  );
+  const created = response.data.data;
+
+  // Sync reminder with device scheduler where applicable.
+  if (created.reminderAt) {
+    try {
+      const Notifications = await import('expo-notifications');
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: 'Care plan reminder',
+          body: created.description,
+          data: { type: 'care_plan_task', taskId: created.id, appointmentId },
+        },
+        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: new Date(created.reminderAt) },
+      });
+    } catch {
+      // Reminder scheduling is best-effort; task is still saved.
+    }
+  }
+
+  return created;
+}
+
+export async function completeCarePlanTask(
+  appointmentId: string,
+  taskId: string,
+): Promise<CarePlanTask> {
+  const now = new Date().toISOString();
+  const response = await apiClient.patch<{ data: CarePlanTask }>(
+    `${BASE_URL}/${appointmentId}/care-plan-tasks/${taskId}`,
+    { completedAt: now, archivedAt: now },
+  );
+  return response.data.data;
+}

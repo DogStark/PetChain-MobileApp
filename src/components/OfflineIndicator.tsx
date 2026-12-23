@@ -13,6 +13,7 @@ import {
 import useOfflineSync from '../hooks/useOfflineSync';
 import { offlineQueue, type QueuedMutation } from '../services/offlineQueue';
 import { motionDuration, useReducedMotion } from '../utils/motion';
+import { directionalValue } from '../utils/rtl';
 
 // ─── Type labels ─────────────────────────────────────────────────────────────
 
@@ -130,7 +131,9 @@ const OfflineIndicator: React.FC = () => {
           style={styles.touchable}
         >
           <Text style={styles.text}>{message}</Text>
-          {!savedVisible && pendingCount > 0 && <Text style={styles.chevron}>›</Text>}
+          {!savedVisible && pendingCount > 0 && (
+            <Text style={styles.chevron}>{directionalValue('›', '‹')}</Text>
+          )}
         </TouchableOpacity>
       </Animated.View>
 
